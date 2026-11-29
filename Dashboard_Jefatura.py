@@ -422,9 +422,17 @@ def estandarizar_tablas(df_c_raw, df_p_raw, df_pr_raw):
     df_c["Subetapa_Raw"] = df_c["Subetapa"].fillna("SIN SUBETAPA").astype(str).str.strip()
     df_c["Subetapa_Cat"] = df_c["Subetapa"].apply(subcat_calificacion)
     df_c["Despacho_Norm"] = df_c["Despacho o Unidad"].apply(norm_txt)
-    df_c["Anio_Num"] = pd.to_numeric(df_c["Año"], errors="coerce").fillna(0).astype(int)
+    
 
+    
     df_c["Fecha_Creacion_Dt"] = pd.to_datetime(df_c["Fecha creación. Exp."], errors="coerce", dayfirst=True).dt.normalize()
+    anio_respaldo = pd.to_numeric(df_c["Año"], errors="coerce").fillna(0).astype(int)
+    df_c["Anio_Num"] = (
+        df_c["Fecha_Creacion_Dt"].dt.year
+        .fillna(anio_respaldo)
+        .fillna(0)
+        .astype(int)
+    )
     df_c["Antiguedad_Dias"] = (fecha_corte_carga - df_c["Fecha_Creacion_Dt"]).dt.days
     df_c["Antiguedad_Anios"] = (df_c["Antiguedad_Dias"] / 365.25).round(2)
 
@@ -806,12 +814,13 @@ with st.sidebar:
 
 es_nacional = (dist_sel == "TODOS")
 nombre_ambito = "TODOS (ANC SEDE CENTRAL + 34 ODANCs)" if es_nacional else dist_sel
-sub_titulo_sec = "ANC vs. ODANC" if es_nacional else dist_sel
+sub_titulo_sec = "CONSOLIDADO NACIONAL" if es_nacional else dist_sel
 
 st.markdown(f"""
 <div style="background: linear-gradient(90deg, #7f1d1d 0%, #991b1b 60%, #1e293b 100%); padding: 18px 24px; border-radius: 10px; border-left: 6px solid #f59e0b; margin-bottom: 18px;">
-<h2 style="color: white; margin: 0; font-size: 22px;">⚖️ Autoridad Nacional de Control del Poder Judicial</h2>
-<p style="color: #e2e8f0; margin: 4px 0 0 0; font-size: 13px;">ANÁLISIS ESTADÍSTICO DE CARGA, PRESCRIPCIONES Y PRODUCCIÓN: <b>{nombre_ambito}</b> (Corte Carga: {FECHA_CORTE_CARGA.strftime('%d/%m/%Y')} | Corte Presc.: {FECHA_CORTE_PRESC.strftime('%d/%m/%Y')}) — UIA</p>
+<h1 style="color: white; margin: 0; font-size: 24px; font-weight: 800; line-height: 1.2;">Módulo de Información Estadística para la Jefatura Nacional</h1>
+<div style="color: #fde68a; margin: 4px 0 0 0; font-size: 14.5px; font-weight: 600;">⚖️ Autoridad Nacional de Control del Poder Judicial</div>
+<p style="color: #e2e8f0; margin: 6px 0 0 0; font-size: 12.5px;">ANÁLISIS ESTADÍSTICO DE CARGA, PRESCRIPCIONES Y PRODUCCIÓN: <b>{nombre_ambito}</b> (Corte Carga: {FECHA_CORTE_CARGA.strftime('%d/%m/%Y')} | Corte Presc.: {FECHA_CORTE_PRESC.strftime('%d/%m/%Y')}) — UIA</p>
 </div>
 """, unsafe_allow_html=True)
 
@@ -1482,10 +1491,23 @@ def render_tabla_multinivel_anio(df_tab, anios_list, col_nombre, col_num_orden=N
     """
 
     for idx, r in df_tab.iterrows():
+        es_h = bool(r.get("_es_header", False))
+        es_subtot = bool(r.get("_es_subtotal", False))
         es_s = bool(r.get("_es_sub", False))
         es_t = bool(r.get("_es_total", False))
+
+        if es_h:
+            total_cols_span = (1 if col_num_orden else 0) + 1 + len(cols_val) + 1
+            html += (
+                f"<tr style='background:#0284c7; border-top:1px solid #38bdf8; border-bottom:1px solid #0369a1;'>"
+                f"<td colspan='{total_cols_span}' style='padding:7px 10px; text-align:left; font-weight:700; color:#ffffff; letter-spacing:0.3px;'>{r[col_nombre]}</td></tr>"
+            )
+            continue
+
         if es_t:
             bg, fw, txt_color = "#1e293b", "700", "#fbbf24"
+        elif es_subtot:
+            bg, fw, txt_color = "#0369a1", "700", "#f8fafc"
         elif es_s:
             bg, fw, txt_color = "#0f172a", "400", "#cbd5e1"
         else:
@@ -1497,14 +1519,20 @@ def render_tabla_multinivel_anio(df_tab, anios_list, col_nombre, col_num_orden=N
         for c in cols_val:
             v = int(r[c])
             v_str = "–" if v == 0 else f"{v:,}"
-            c_estilo = "color:#fbbf24;" if (es_t and c == "Total") else (f"color:{txt_color};" if v > 0 else "color:#64748b;")
-            fw_c = "700" if (es_t or (not es_s and c == "Total")) else "400"
+            if es_t and c == "Total":
+                c_estilo = "color:#fbbf24;"
+            elif es_subtot:
+                c_estilo = "color:#f8fafc;" if v > 0 else "color:#bae6fd;"
+            else:
+                c_estilo = f"color:{txt_color};" if v > 0 else "color:#64748b;"
+            fw_c = "700" if (es_t or es_subtot or (not es_s and c == "Total")) else "400"
             celdas_num += f"<td style='padding:6px 8px; border:1px solid #1f2937; text-align:center; white-space:nowrap; font-weight:{fw_c}; {c_estilo}'>{v_str}</td>"
 
         pct_str = f"{r['%']:.1f}%" if not es_t else "100%"
-        fw_pct = "700" if (es_t or not es_s) else "400"
+        fw_pct = "700" if (es_t or es_subtot or not es_s) else "400"
         pad_nom = "padding-left:24px;" if es_s else "padding-left:10px;"
-        td_num = f"<td style='padding:6px; border:1px solid #1f2937; text-align:center; color:#94a3b8; font-weight:600; white-space:nowrap;'>{r[col_num_orden]}</td>" if col_num_orden else ""
+        num_color = "#e0f2fe" if es_subtot else "#94a3b8"
+        td_num = f"<td style='padding:6px; border:1px solid #1f2937; text-align:center; color:{num_color}; font-weight:600; white-space:nowrap;'>{r[col_num_orden]}</td>" if col_num_orden else ""
 
         html += (
             f"<tr style='background:{bg}; {sticky_tot}'>{td_num}"
@@ -1672,80 +1700,111 @@ else:
 
         mostrar_tabla_centrada(t_1_1_anio)
 
-        # Gráfico 1.1: Pareto Ejecutivo (Barras de Volumen + Curva de Concentración Acumulada %)
-        df_par_anio = []
+        # Gráfico 1.1: Carga por Año de Creación y Estado Procesal
+        df_cron_anio = []
         for a_lbl in orden_anios_cuadro:
             sub_a = df_act[df_act["Anio_Grupo"] == a_lbl]
-            df_par_anio.append({
+            df_cron_anio.append({
                 "Anio_Etq": f"Año {a_lbl}" if a_lbl != "2021 y ant." else "2021 y ant.",
-                "Anio_Raw": a_lbl,
                 "Tramite": int((sub_a["Estado_Grupo"] == "Trámite").sum()),
                 "Res_Impug": int((sub_a["Estado_Grupo"] == "Res. Impug.").sum()),
-                "Total": len(sub_a)
+                "Total": len(sub_a),
             })
-        df_par_a = pd.DataFrame(df_par_anio).sort_values(by=["Total", "Anio_Raw"], ascending=[False, False]).reset_index(drop=True)
-        tot_par_sum = max(1, int(df_par_a["Total"].sum()))
-        df_par_a["Pct"] = (df_par_a["Total"] / tot_par_sum * 100).round(2)
-        df_par_a["Acum_Pct"] = (df_par_a["Total"].cumsum() / tot_par_sum * 100).round(1)
-        max_par_y = max(1, int(df_par_a["Total"].max()))
 
-        custom_par_a = np.stack([
-            df_par_a["Tramite"], df_par_a["Res_Impug"], df_par_a["Pct"], df_par_a["Acum_Pct"]
+        df_cr_a = pd.DataFrame(df_cron_anio)
+        tot_cr_sum = max(1, int(df_cr_a["Total"].sum()))
+        df_cr_a["Pct_Total"] = (df_cr_a["Total"] / tot_cr_sum * 100).round(2)
+        df_cr_a["Pct_Tramite"] = np.where(df_cr_a["Total"] > 0, (df_cr_a["Tramite"] / df_cr_a["Total"] * 100).round(1), 0.0)
+        df_cr_a["Pct_Res"] = np.where(df_cr_a["Total"] > 0, (df_cr_a["Res_Impug"] / df_cr_a["Total"] * 100).round(1), 0.0)
+
+        max_cr_y = max(1, int(df_cr_a["Total"].max()))
+
+        custom_cr_unificado = np.stack([
+            df_cr_a["Tramite"],      # 0: En Trámite (cant.)
+            df_cr_a["Pct_Tramite"],  # 1: En Trámite (% del año)
+            df_cr_a["Res_Impug"],    # 2: Resuelto - Impug. Tránsito (cant.)
+            df_cr_a["Pct_Res"],      # 3: Resuelto - Impug. Tránsito (% del año)
+            df_cr_a["Total"],        # 4: Total del año (cant.)
+            df_cr_a["Pct_Total"],    # 5: Participación sobre carga total (%)
         ], axis=-1)
+
+        hover_unificado_1_1 = (
+            "<b>📅 Año de Creación:</b> %{x}<br>"
+            "<b>🔵 En Trámite:</b> %{customdata[0]:,} exp. (%{customdata[1]:.1f}% del año)<br>"
+            "<b>🟠 Resuelto - Impug. Tránsito:</b> %{customdata[2]:,} exp. (%{customdata[3]:.1f}% del año)<br>"
+            "────────────────────────<br>"
+            "<b>📊 Total del Año:</b> %{customdata[4]:,} exp. (%{customdata[5]:.2f}% de la carga)"
+            "<extra></extra>"
+        )
+
+        etiquetas_arriba_1_1 = [
+            f"<b>{int(tot):,}</b><br><span style='font-size:10px;color:#cbd5e1;'>({pct:.1f}%)</span>" if tot > 0 else ""
+            for tot, pct in zip(df_cr_a["Total"], df_cr_a["Pct_Total"])
+        ]
 
         fig_1_1 = go.Figure()
         fig_1_1.add_trace(go.Bar(
-            x=df_par_a["Anio_Etq"],
-            y=df_par_a["Total"],
-            name="Total Expedientes",
-            marker=dict(color="#1d4ed8", line=dict(color="#60a5fa", width=1.2)),
-            text=[f"<b>{v:,}</b> ({p:.1f}%)" for v, p in zip(df_par_a["Total"], df_par_a["Pct"])],
-            textposition="outside",
-            textfont=dict(color="#f8fafc", size=11.5),
-            customdata=custom_par_a,
-            hovertemplate=(
-                "<b>📅 Periodo:</b> %{x}<br>"
-                "<b>📊 Total de Expedientes:</b> %{y:,} exp. (%{customdata[2]:.2f}% del total)<br>"
-                "──────────────────────────<br>"
-                "<b>🔵 En Trámite:</b> %{customdata[0]:,} exp.<br>"
-                "<b>🟠 Resuelto - Impug. Tránsito:</b> %{customdata[1]:,} exp.<br>"
-                "<b>📈 % Acumulado Pareto:</b> %{customdata[3]:.1f}%"
-                "<extra></extra>"
-            )
+            x=df_cr_a["Anio_Etq"],
+            y=df_cr_a["Tramite"],
+            name="En Trámite",
+            marker=dict(color="#1d4ed8", line=dict(color="#60a5fa", width=1.1)),
+            text=[f"<b>{v:,}</b>" if v >= max_cr_y * 0.08 else "" for v in df_cr_a["Tramite"]],
+            textposition="inside",
+            insidetextanchor="middle",
+            textfont=dict(color="#ffffff", size=11),
+            customdata=custom_cr_unificado,
+            hovertemplate=hover_unificado_1_1
+        ))
+        fig_1_1.add_trace(go.Bar(
+            x=df_cr_a["Anio_Etq"],
+            y=df_cr_a["Res_Impug"],
+            name="Resuelto - Impug. Tránsito",
+            marker=dict(color="#f59e0b", line=dict(color="#fde68a", width=1.1)),
+            text=[f"<b>{v:,}</b>" if v >= max_cr_y * 0.08 else "" for v in df_cr_a["Res_Impug"]],
+            textposition="inside",
+            insidetextanchor="middle",
+            textfont=dict(color="#111827", size=10.5),
+            customdata=custom_cr_unificado,
+            hovertemplate=hover_unificado_1_1
         ))
         fig_1_1.add_trace(go.Scatter(
-            x=df_par_a["Anio_Etq"],
-            y=df_par_a["Acum_Pct"],
-            name="% Acumulado (Pareto)",
-            yaxis="y2",
-            mode="lines+markers+text",
-            text=[f"{p:.1f}%" for p in df_par_a["Acum_Pct"]],
+            x=df_cr_a["Anio_Etq"],
+            y=df_cr_a["Total"],
+            mode="text",
+            text=etiquetas_arriba_1_1,
             textposition="top center",
-            textfont=dict(color="#fbbf24", size=10.5),
-            line=dict(color="#f59e0b", width=3),
-            marker=dict(size=8, color="#f59e0b", line=dict(width=1.5, color="#111827")),
-            hovertemplate="<b>📅 Periodo:</b> %{x}<br><b>📈 Concentración Acumulada:</b> %{y:.1f}%<extra></extra>"
+            textfont=dict(color="#f8fafc", size=11),
+            showlegend=False,
+            hoverinfo="skip"
         ))
-        fig_1_1.add_hline(
-            y=80, yref="y2", line_dash="dash", line_color="#ef4444", line_width=1.5,
-            annotation_text="Umbral 80% Pareto", annotation_position="bottom right",
-            annotation_font=dict(color="#fca5a5", size=11)
-        )
+
         fig_1_1.update_layout(
-            title=dict(text="Gráfico 1.1 — Análisis Pareto (80/20): Concentración de Carga por Año de Creación", font=dict(size=13.5, color="#f8fafc"), x=0.01, y=0.95),
+            title="Gráfico 1.1 — Carga por Año de Creación y Estado Procesal",
+            barmode="stack",
             bargap=0.38,
             template="plotly_dark",
             paper_bgcolor="#111827",
             plot_bgcolor="#0f172a",
-            xaxis=dict(type="category", categoryorder="array", categoryarray=df_par_a["Anio_Etq"].tolist(), title="", tickfont=dict(size=12, color="#f8fafc")),
-            yaxis=dict(title="Total de Expedientes", range=[0, max_par_y * 1.24], gridcolor="rgba(148, 163, 184, 0.14)"),
-            yaxis2=dict(title="% Acumulado", overlaying="y", side="right", range=[0, 112], showgrid=False, tickfont=dict(color="#fbbf24")),
-            legend=dict(orientation="h", y=-0.18, x=0.5, xanchor="center", font=dict(size=11.5, color="#f8fafc")),
-            height=360,
-            margin=dict(l=15, r=25, t=50, b=60),
+            xaxis=dict(
+                type="category",
+                categoryorder="array",
+                categoryarray=df_cr_a["Anio_Etq"].tolist(),
+                title="Año de Creación (Orden Cronológico)",
+                tickfont=dict(size=12, color="#f8fafc")
+            ),
+            yaxis=dict(
+                title="Total de Expedientes",
+                range=[0, max_cr_y * 1.32],
+                gridcolor="rgba(148, 163, 184, 0.14)"
+            ),
+            legend=dict(orientation="h", y=-0.20, x=0.5, xanchor="center", font=dict(size=11.5, color="#f8fafc")),
+            height=380,
+            margin=dict(l=15, r=25, t=55, b=65),
             hoverlabel=dict(bgcolor="#0f172a", bordercolor="#38bdf8", font_size=12, font_color="#f8fafc")
         )
         st.plotly_chart(fig_1_1, use_container_width=True)
+
+    
         st.markdown("---")
 
         # ======================================================================
@@ -1987,6 +2046,15 @@ else:
                 df_cal_m["Total_Mes"] = df_cal_m["Trámite"] + df_cal_m["Res. Impug."]
                 df_cal_m["Pct_Mes"] = (df_cal_m["Total_Mes"] / max(1, int(df_cal_m["Total_Mes"].sum())) * 100).round(1)
                 max_cal_m = max(1, int(df_cal_m[["Trámite", "Res. Impug."]].max().max()))
+                n_meses_c = len(df_cal_m)
+                pos_txt_tr = [
+                    "top right" if i == 0 else ("top left" if i == n_meses_c - 1 else "top center")
+                    for i in range(n_meses_c)
+                ]
+                pos_txt_re = [
+                    "bottom right" if i == 0 else ("bottom left" if i == n_meses_c - 1 else "bottom center")
+                    for i in range(n_meses_c)
+                ]
 
                 fig_1_3 = go.Figure()
                 fig_1_3.add_trace(go.Scatter(
@@ -1996,7 +2064,8 @@ else:
                     line=dict(color="#10b981", width=3),
                     marker=dict(size=8, color="#10b981"),
                     text=[f"{v:,}" for v in df_cal_m["Trámite"]],
-                    textposition="top center", textfont=dict(color="#34d399", size=11),
+                    textposition=pos_txt_tr, textfont=dict(color="#34d399", size=11),
+                    cliponaxis=False,
                     customdata=np.stack([df_cal_m["Total_Mes"], df_cal_m["Pct_Mes"]], axis=-1),
                     hovertemplate="<b>🗓️ Mes:</b> %{x}<br><b>🟢 En Trámite:</b> %{y:,} exp.<br><b>📊 Total de Expedientes:</b> %{customdata[0]:,} exp. (%{customdata[1]:.1f}%)<extra></extra>"
                 ))
@@ -2007,17 +2076,23 @@ else:
                     line=dict(color="#f43f5e", width=3, dash="dot"),
                     marker=dict(size=8, color="#f43f5e"),
                     text=[f"{v:,}" for v in df_cal_m["Res. Impug."]],
-                    textposition="bottom center", textfont=dict(color="#fda4af", size=11),
+                    textposition=pos_txt_re, textfont=dict(color="#fda4af", size=11),
+                    cliponaxis=False,
                     customdata=np.stack([df_cal_m["Total_Mes"], df_cal_m["Pct_Mes"]], axis=-1),
                     hovertemplate="<b>🗓️ Mes:</b> %{x}<br><b>🔴 Res. Impug. Tránsito:</b> %{y:,} exp.<br><b>📊 Total de Expedientes:</b> %{customdata[0]:,} exp. (%{customdata[1]:.1f}%)<extra></extra>"
                 ))
                 fig_1_3.update_layout(
                     title=dict(text="Gráfico 1.3 — Tendencia Mensual en Etapa de Calificación (En Trámite vs. Res. Impug.)", font=dict(size=13.5, color="#f8fafc"), x=0.01, y=0.95),
                     template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
-                    xaxis=dict(type="category", title="Mes de Creación", tickfont=dict(size=11.5, color="#f8fafc")),
+                    xaxis=dict(
+                        type="category",
+                        title="Mes de Creación",
+                        range=[-0.55, max(0.45, n_meses_c - 0.45)],
+                        tickfont=dict(size=11.5, color="#f8fafc")
+                    ),
                     yaxis=dict(title="Expedientes", range=[0, max_cal_m * 1.24], gridcolor="rgba(148, 163, 184, 0.14)"),
                     legend=dict(orientation="h", y=-0.22, x=0.5, xanchor="center", font=dict(size=11.5, color="#f8fafc")),
-                    height=330, margin=dict(l=15, r=15, t=45, b=65),
+                    height=330, margin=dict(l=35, r=35, t=48, b=65),
                     hoverlabel=dict(bgcolor="#0f172a", bordercolor="#10b981", font_size=12, font_color="#f8fafc")
                 )
                 st.plotly_chart(fig_1_3, use_container_width=True)
@@ -2025,15 +2100,95 @@ else:
         # ======================================================================
         # BLOQUE 1.4: UNIDAD ORGÁNICA Y MAGISTRADO (BARRAS APILADAS CON NUEVA PALETA)
         # ======================================================================
-        t_1_2_unidad, anios_12u = construir_df_dimension_anio(df_act, "Despacho o Unidad", "Unidad Orgánica", es_magistrado=False)
-        t_1_2_magistrado, anios_12m = construir_df_dimension_anio(df_act, "Magistrado", "Magistrado de Control", es_magistrado=True)
+        def _construir_cuadro_14a_todos(df_in):
+            if df_in.empty:
+                return pd.DataFrame(), []
+            df_v = df_in.copy()
+            col_u = "Despacho o Unidad" if "Despacho o Unidad" in df_v.columns else None
+            df_v["Unidad_Exacta"] = (
+                df_v[col_u].fillna("(No reconocida)").astype(str).str.strip()
+                .replace({"": "(No reconocida)", "-": "(No reconocida)", "NONE": "(No reconocida)", "NAN": "(No reconocida)", "None": "(No reconocida)", "nan": "(No reconocida)"})
+                if col_u else "(No reconocida)"
+            )
+            df_v["Anio_Col"] = np.where(df_v["Anio_Num"] > 0, df_v["Anio_Num"].astype(str), "S/A")
+            anios_disp = sorted([a for a in df_v["Anio_Col"].unique() if a != "S/A"])
+            if "S/A" in df_v["Anio_Col"].unique():
+                anios_disp.append("S/A")
+
+            tot_gen = len(df_v)
+
+            def _fila_metricas(num_str, nombre, sub_df, es_header=False, es_subtotal=False, es_total=False):
+                fila = {
+                    "N°": num_str,
+                    "Unidad Orgánica": nombre,
+                    "_es_header": es_header,
+                    "_es_subtotal": es_subtotal,
+                    "_es_total": es_total,
+                }
+                for a in anios_disp:
+                    sub_a = sub_df[sub_df["Anio_Col"] == a]
+                    fila[f"{a} - Trámite"] = int((sub_a["Estado_Grupo"] == "Trámite").sum())
+                    fila[f"{a} - Res. Impug."] = int((sub_a["Estado_Grupo"] == "Res. Impug.").sum())
+                fila["Total - Trámite"] = int((sub_df["Estado_Grupo"] == "Trámite").sum())
+                fila["Total - Res. Impug."] = int((sub_df["Estado_Grupo"] == "Res. Impug.").sum())
+                fila["Total"] = len(sub_df)
+                fila["%"] = round(len(sub_df) / tot_gen * 100, 1) if tot_gen > 0 else 0.0
+                return fila
+
+            filas = []
+            bloques = [
+                ("1", "A.N.C. SEDE CENTRAL", "SUBTOTAL A.N.C. SEDE CENTRAL", df_v[df_v["Es_Sede_Central"]]),
+                ("2", "ODANC (DISTRITOS)", "SUBTOTAL ODANCs", df_v[~df_v["Es_Sede_Central"]]),
+            ]
+            for num_b, tit_b, subtot_b, df_b in bloques:
+                filas.append(_fila_metricas(num_b, f"{num_b}  {tit_b}", df_b, es_header=True))
+                unidades_ord = df_b.groupby("Unidad_Exacta").size().sort_values(ascending=False).index.tolist()
+                for idx_u, u_nom in enumerate(unidades_ord, start=1):
+                    sub_u = df_b[df_b["Unidad_Exacta"] == u_nom]
+                    filas.append(_fila_metricas(str(idx_u), u_nom, sub_u))
+                filas.append(_fila_metricas("", subtot_b, df_b, es_subtotal=True))
+
+            filas.append(_fila_metricas("", "TOTAL CARGA PROCEDIMENTAL", df_v, es_total=True))
+            return pd.DataFrame(filas), anios_disp
+
+        if es_nacional:
+            t_1_2_unidad, anios_12u = _construir_cuadro_14a_todos(df_act)
+        else:
+            t_1_2_unidad, anios_12u = construir_df_dimension_anio(df_act, "Despacho o Unidad", "Unidad Orgánica", es_magistrado=False)
+
+        col_14b_src = (
+        ("Distrito_Norm" if "Distrito_Norm" in df_act.columns else "Distrito")
+        if es_nacional
+        else "Magistrado"
+        )
+        col_14b_lbl = "Distrito" if es_nacional else "Magistrado de Control"
+        t_1_2_magistrado, anios_12m = construir_df_dimension_anio(df_act, col_14b_src, col_14b_lbl, es_magistrado=False)
 
         with st.expander("🔍 Ver Desglose Operativo por Unidad Orgánica y Magistrado de Control (Cuadros + Gráficos)", expanded=False):
-            st.markdown(f"**1.4.A. Carga Procesal por Unidad Orgánica ({sub_titulo_sec})**")
+            st.markdown(f"**1.4. Carga Procesal por Unidad Orgánica ({sub_titulo_sec})**")
             render_tabla_multinivel_anio(t_1_2_unidad, anios_12u, "Unidad Orgánica", col_num_orden="N°")
 
-            # Gráfico 1.4.A: Barras Apiladas Horizontales (Paleta Esmeralda / Coral)
-            df_u_graf = t_1_2_unidad[~t_1_2_unidad["_es_total"]].head(10).iloc[::-1]
+            # Gráfico 1.4.: Barras Apiladas Horizontales (Paleta Esmeralda / Coral)
+            if es_nacional and not df_act.empty:
+                df_g_u = df_act.copy()
+                df_g_u["Unidad_Func"] = df_g_u["ENCARGADO"].apply(map_unidad_todos) if "ENCARGADO" in df_g_u.columns else df_g_u["Despacho o Unidad"].apply(lambda x: map_unidad_todos(x))
+                tot_u_g = max(1, len(df_g_u))
+                grp_u = df_g_u.groupby("Unidad_Func").agg(
+                    Tramite=("Estado_Grupo", lambda s: int((s == "Trámite").sum())),
+                    Resuelto=("Estado_Grupo", lambda s: int((s == "Res. Impug.").sum())),
+                    Total=("Estado_Grupo", "size"),
+                ).sort_values("Total", ascending=False).head(10)
+                grp_u["%"] = grp_u["Total"] / tot_u_g * 100
+                df_u_graf = grp_u.iloc[::-1].reset_index().rename(columns={"Unidad_Func": "Unidad Orgánica", "Tramite": "Total - Trámite", "Resuelto": "Total - Res. Impug."})
+                titulo_graf_14a = "Gráfico 1.4. — Carga Procesal por Unidad Orgánica / Funcional (Consolidado Nacional)"
+            else:
+                df_u_graf = t_1_2_unidad[
+                    (~t_1_2_unidad.get("_es_total", False))
+                    & (~t_1_2_unidad.get("_es_header", False))
+                    & (~t_1_2_unidad.get("_es_subtotal", False))
+                ].head(10).iloc[::-1]
+                titulo_graf_14a = "Gráfico 1.4. — Top Unidades Orgánicas por Carga Procesal"
+
             if not df_u_graf.empty:
                 max_u = max(1, int(df_u_graf["Total"].max()))
                 fig_1_4_u = go.Figure()
@@ -2061,7 +2216,7 @@ else:
                     ) for _, r in df_u_graf.iterrows()
                 ]
                 fig_1_4_u.update_layout(
-                    title=dict(text="Gráfico 1.4.A — Top Unidades Orgánicas por Carga Procesal", font=dict(size=13, color="#f8fafc"), x=0.01),
+                    title=dict(text=titulo_graf_14a, font=dict(size=13, color="#f8fafc"), x=0.01),
                     barmode="stack", template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
                     xaxis=dict(title="Expedientes", range=[0, max_u * 1.25], gridcolor="rgba(148, 163, 184, 0.14)"),
                     legend=dict(orientation="h", y=-0.22, x=0.5, xanchor="center"),
@@ -2071,16 +2226,15 @@ else:
                 st.plotly_chart(fig_1_4_u, use_container_width=True)
 
             st.markdown("---")
-            st.markdown(f"**1.4.B. Carga Procesal por Magistrado de Control ({sub_titulo_sec})**")
-            render_tabla_multinivel_anio(t_1_2_magistrado, anios_12m, "Magistrado de Control", col_num_orden="N°", max_height_css="max-height:480px; overflow-y:auto;")
-
-            # Gráfico 1.4.B: Barras Apiladas Horizontales (Paleta Índigo / Ámbar)
+            st.markdown(f"**1.5. Carga Procesal por {col_14b_lbl} ({sub_titulo_sec})**")
+            render_tabla_multinivel_anio(t_1_2_magistrado, anios_12m, col_14b_lbl, col_num_orden="N°", max_height_css="max-height:480px; overflow-y:auto;")
+            # Gráfico 1.5.: Barras Apiladas Horizontales (Paleta Índigo / Ámbar)
             df_m_graf = t_1_2_magistrado[~t_1_2_magistrado["_es_total"]].head(10).iloc[::-1]
             if not df_m_graf.empty:
                 max_m = max(1, int(df_m_graf["Total"].max()))
                 fig_1_4_m = go.Figure()
                 fig_1_4_m.add_trace(go.Bar(
-                    y=df_m_graf["Magistrado de Control"], x=df_m_graf["Total - Trámite"], name="En Trámite", orientation="h",
+                    y=df_m_graf[col_14b_lbl], x=df_m_graf["Total - Trámite"], name="En Trámite", orientation="h",
                     marker=dict(color="#4f46e5", line=dict(color="#818cf8", width=1)),
                     text=[f"<b>{v:,}</b>" if v >= max_m * 0.07 else "" for v in df_m_graf["Total - Trámite"]],
                     textposition="inside", insidetextanchor="middle", textfont=dict(color="#ffffff", size=11),
@@ -2088,7 +2242,7 @@ else:
                     hovertemplate="<b>⚖️ Magistrado:</b> %{y}<br><b>🟣 En Trámite:</b> %{x:,} exp.<br><b>📊 Total de Expedientes:</b> %{customdata[0]:,} exp. (%{customdata[1]:.1f}%)<extra></extra>"
                 ))
                 fig_1_4_m.add_trace(go.Bar(
-                    y=df_m_graf["Magistrado de Control"], x=df_m_graf["Total - Res. Impug."], name="Res. Impug. Tránsito", orientation="h",
+                    y=df_m_graf[col_14b_lbl], x=df_m_graf["Total - Res. Impug."], name="Res. Impug. Tránsito", orientation="h",
                     marker=dict(color="#d97706", line=dict(color="#fbbf24", width=1)),
                     text=[f"<b>{v:,}</b>" if v >= max_m * 0.07 else "" for v in df_m_graf["Total - Res. Impug."]],
                     textposition="inside", insidetextanchor="middle", textfont=dict(color="#ffffff", size=11),
@@ -2097,13 +2251,13 @@ else:
                 ))
                 anot_m = [
                     dict(
-                        x=int(r["Total"]) + (max_m * 0.02), y=r["Magistrado de Control"],
+                        x=int(r["Total"]) + (max_m * 0.02), y=r[col_14b_lbl],
                         text=f"<b>{int(r['Total']):,}</b> ({r['%']:.1f}%)", xanchor="left", yanchor="middle",
                         showarrow=False, font=dict(size=11, color="#f8fafc")
                     ) for _, r in df_m_graf.iterrows()
                 ]
                 fig_1_4_m.update_layout(
-                    title=dict(text="Gráfico 1.4.B — Top 10 Magistrados de Control por Carga Procesal", font=dict(size=13, color="#f8fafc"), x=0.01),
+                    title=dict(text=f"Gráfico 1.5. – Top 10 {'Distritos' if es_nacional else 'Magistrados de Control'} por Carga Procesal", font=dict(size=13, color="#f8fafc"), x=0.01),
                     barmode="stack", template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
                     xaxis=dict(title="Expedientes", range=[0, max_m * 1.25], gridcolor="rgba(148, 163, 184, 0.14)"),
                     legend=dict(orientation="h", y=-0.22, x=0.5, xanchor="center"),
@@ -2247,35 +2401,211 @@ else:
 
         st.markdown("---")
 
-        # ======================================================================
+        # =========================================================
         # BLOQUE 2.1: RANGO DE RIESGO + GRÁFICO PARETO 80/20
-        # ======================================================================
+        # =========================================================
         st.subheader(f"2.1. Riesgo de Expedientes Prescritos y por Prescribir ({sub_titulo_sec})")
         mostrar_tabla_centrada(t_2_1_presc)
 
         if not df_p_act.empty:
-            pareto_s = df_p_act["Distrito_Norm"].value_counts().head(12) if es_nacional else df_p_act["Rango_Presc"].value_counts().reindex(ORDEN_RANGOS_PRESC, fill_value=0)
-            if not es_nacional:
-                pareto_s = pareto_s[pareto_s > 0].sort_values(ascending=False)
-            titulo_par = "Gráfico 2.1 — Concentración de Riesgo (Pareto 80/20): Top 12 Sedes" if es_nacional else f"Gráfico 2.1 — Concentración de Riesgo por Plazo (Pareto 80/20) — {dist_sel}"
-            df_par = pd.DataFrame({"Categoria": [x.title() if es_nacional else x for x in pareto_s.index], "Expedientes": pareto_s.values})
-            df_par["Acum_Pct"] = (df_par["Expedientes"].cumsum() / max(1, len(df_p_act)) * 100).round(1)
+            # 1. Orden de urgencia por plazo (de izquierda a derecha) y colores exactos del cuadro 2.1
+            orden_rangos_presc = [
+                "Prescritos (<= 0 días)",
+                "Crítico: De 1 a 15 días",
+                "Alto: De 16 a 30 días",
+                "Moderado: De 31 a 60 días",
+                "Preventivo: De 61 a 90 días",
+                "Monitoreo: De 91 a 240 días",
+            ]
+
+            colores_presc = {
+                "Prescritos (<= 0 días)": "#f43f5e",
+                "Crítico: De 1 a 15 días": "#fbbf24",
+                "Alto: De 16 a 30 días": "#4ade80",
+                "Moderado: De 31 a 60 días": "#2563eb",
+                "Preventivo: De 61 a 90 días": "#0ea5e9",
+                "Monitoreo: De 91 a 240 días": "#a855f7",
+            }
+
+            etiquetas_eje_x = [
+                "Presc. (<=0d)",
+                "Crítico (1-15d)",
+                "Alto (16-30d)",
+                "Mod. (31-60d)",
+                "Prev. (61-90d)",
+                "Monit. (91-240d)",
+            ]
+
+            def _ajustar_hex(hex_color, factor):
+                hex_limpio = hex_color.lstrip("#")
+                r = max(0, min(255, int(int(hex_limpio[0:2], 16) * factor)))
+                g = max(0, min(255, int(int(hex_limpio[2:4], 16) * factor)))
+                b = max(0, min(255, int(int(hex_limpio[4:6], 16) * factor)))
+                return f"rgb({r}, {g}, {b})"
+
+            # 2. Conteo exacto respetando el orden de urgencia y los rangos en 0
+            conteos_s = (
+                df_p_act["Rango_Presc"]
+                .value_counts()
+                .reindex(orden_rangos_presc, fill_value=0)
+            )
+            total_presc = int(conteos_s.sum())
+            max_cant = max(1, int(conteos_s.max()))
+
+            # Escala visual para que valores pequeños tengan altura visible sin perder el dato real
+            y_escala = [
+                (int(conteos_s.loc[r]) ** 0.55) * (38.0 / (max_cant ** 0.55)) if int(conteos_s.loc[r]) > 0 else 0.0
+                for r in orden_rangos_presc
+            ]
+            y_tope_max = max(44.0, max(y_escala) * 1.18)
+
+            dx_3d = 0.14
+            dy_3d = y_tope_max * 0.045
+            ancho_frente = 0.56
 
             fig_par = go.Figure()
-            fig_par.add_trace(go.Bar(
-                x=df_par["Categoria"], y=df_par["Expedientes"], name="Expedientes",
-                marker_color="#3b82f6", text=df_par["Expedientes"], textposition="outside",
-                textfont=dict(color="#f8fafc", size=11)
+
+            # Base isométrica sutil al pie de las columnas (sin marcadores)
+            fig_par.add_trace(go.Scatter(
+                x=[-0.55, len(orden_rangos_presc) - 0.45, len(orden_rangos_presc) - 0.45 + dx_3d, -0.55 + dx_3d, -0.55],
+                y=[0, 0, dy_3d, dy_3d, 0],
+                mode="lines",
+                fill="toself",
+                fillcolor="rgba(30, 41, 59, 0.35)",
+                line=dict(color="rgba(148, 163, 184, 0.12)", width=1),
+                hoverinfo="skip",
+                showlegend=False
             ))
-            fig_par.add_trace(go.Scatter(x=df_par["Categoria"], y=df_par["Acum_Pct"], name="% Acumulado", yaxis="y2", mode="lines+markers", line=dict(color="#f59e0b", width=3)))
-            fig_par.add_hline(y=80, yref="y2", line_dash="dash", line_color="#ef4444", annotation_text="80% del Riesgo", annotation_position="top left")
+
+            # Leyenda limpia de rangos
+            for rango in orden_rangos_presc:
+                fig_par.add_trace(go.Scatter(
+                    x=[-10],
+                    y=[-10],
+                    mode="markers",
+                    name=rango,
+                    marker=dict(size=9, color=colores_presc[rango], line=dict(width=0)),
+                    hoverinfo="skip",
+                    showlegend=True
+                ))
+
+            # Columnas 3D isométricas por rango
+            for idx, rango in enumerate(orden_rangos_presc):
+                cant_real = int(conteos_s.loc[rango])
+                pct_r = (cant_real / total_presc * 100) if total_presc > 0 else 0.0
+                h_col = float(y_escala[idx])
+
+                x0 = idx - ancho_frente / 2
+                x1 = idx + ancho_frente / 2
+                base_color = colores_presc[rango]
+
+                color_frente = base_color
+                color_tapa = _ajustar_hex(base_color, 1.20)
+                color_lateral = _ajustar_hex(base_color, 0.76)
+                color_borde = _ajustar_hex(base_color, 1.05)
+
+                hover_txt = (
+                    f"<b>{rango}</b><br>"
+                    f"Expedientes: <b>{cant_real:,}</b> ({pct_r:.2f}%)<br>"
+                    f"Total en riesgo: <b>{total_presc:,}</b><extra></extra>"
+                )
+
+                if h_col > 0:
+                    # Cara frontal
+                    fig_par.add_trace(go.Scatter(
+                        x=[x0, x1, x1, x0, x0],
+                        y=[0, 0, h_col, h_col, 0],
+                        mode="lines",
+                        fill="toself",
+                        fillcolor=color_frente,
+                        line=dict(color=color_borde, width=0.8),
+                        hovertemplate=hover_txt,
+                        showlegend=False
+                    ))
+
+                    # Cara lateral derecha 3D
+                    fig_par.add_trace(go.Scatter(
+                        x=[x1, x1 + dx_3d, x1 + dx_3d, x1, x1],
+                        y=[0, dy_3d, h_col + dy_3d, h_col, 0],
+                        mode="lines",
+                        fill="toself",
+                        fillcolor=color_lateral,
+                        line=dict(color=color_borde, width=0.8),
+                        hovertemplate=hover_txt,
+                        showlegend=False
+                    ))
+
+                    # Tapa superior 3D
+                    fig_par.add_trace(go.Scatter(
+                        x=[x0, x0 + dx_3d, x1 + dx_3d, x1, x0],
+                        y=[h_col, h_col + dy_3d, h_col + dy_3d, h_col, h_col],
+                        mode="lines",
+                        fill="toself",
+                        fillcolor=color_tapa,
+                        line=dict(color=color_borde, width=0.8),
+                        hovertemplate=hover_txt,
+                        showlegend=False
+                    ))
+
+                # Etiqueta superior con cantidad y porcentaje
+                fig_par.add_trace(go.Scatter(
+                    x=[idx + dx_3d * 0.5],
+                    y=[h_col + dy_3d + (y_tope_max * 0.025)],
+                    mode="text",
+                    text=[f"<b>{cant_real:,}</b> ({pct_r:.1f}%)"],
+                    textposition="top center",
+                    textfont=dict(size=11, color="#f8fafc"),
+                    hovertemplate=hover_txt,
+                    showlegend=False
+                ))
+
             fig_par.update_layout(
-                title=dict(text=titulo_par, font=dict(size=13.5, color="#f8fafc"), x=0.01),
-                template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
-                yaxis=dict(title="Expedientes", range=[0, max(1, df_par["Expedientes"].max()) * 1.18]),
-                yaxis2=dict(title="% Acumulado", overlaying="y", side="right", range=[0, 108]),
-                legend=dict(orientation="h", y=1.12), height=360, margin=dict(l=15, r=15, t=55, b=35)
+                title=dict(
+                    text=f"Gráfico 2.1 — Distribución por Rango de Riesgo de Prescripción ({sub_titulo_sec})",
+                    font=dict(size=13.5, color="#f8fafc"),
+                    x=0.01,
+                    y=0.96
+                ),
+                template="plotly_dark",
+                paper_bgcolor="#111827",
+                plot_bgcolor="#0f172a",
+                height=430,
+                margin=dict(l=40, r=25, t=75, b=65),
+                showlegend=True,
+                legend=dict(
+                    orientation="h",
+                    x=0.01,
+                    y=1.06,
+                    xanchor="left",
+                    yanchor="bottom",
+                    bgcolor="rgba(15, 23, 42, 0.0)",
+                    font=dict(size=10.5, color="#e2e8f0")
+                ),
+                xaxis=dict(
+                    tickmode="array",
+                    tickvals=list(range(len(orden_rangos_presc))),
+                    ticktext=[f"<b>{lbl}</b>" for lbl in etiquetas_eje_x],
+                    tickangle=0,
+                    range=[-0.65, len(orden_rangos_presc) - 0.3],
+                    showgrid=False,
+                    zeroline=False,
+                    tickfont=dict(size=10.5, color="#e2e8f0")
+                ),
+                yaxis=dict(
+                    range=[0, y_tope_max],
+                    showgrid=True,
+                    gridcolor="rgba(148, 163, 184, 0.08)",
+                    zeroline=False,
+                    showticklabels=False
+                ),
+                hoverlabel=dict(
+                    bgcolor="#0f172a",
+                    bordercolor="#38bdf8",
+                    font_size=12,
+                    font_color="#f8fafc"
+                )
             )
+
             st.plotly_chart(fig_par, use_container_width=True)
 
         st.markdown("---")
@@ -2483,37 +2813,434 @@ else:
         # ======================================================================
         # BLOQUE 2.4: CARGA DE PRESCRIPCIÓN POR MAGISTRADO / RESPONSABLE
         # ======================================================================
-        st.subheader(f"2.4. Riesgo de Prescripción por Magistrado ({sub_titulo_sec})")
-        if not df_p_act.empty:
-            df_24_m = df_p_act.copy()
-            df_24_m["Mag_Clean"] = (
-                df_24_m["MAGISTRADO"].fillna("<SIN MAGISTRADO>").astype(str).str.strip()
-                .replace({"": "<SIN MAGISTRADO>", "-": "<SIN MAGISTRADO>", "None": "<SIN MAGISTRADO>", "nan": "<SIN MAGISTRADO>"})
+        _es_todos_hdr = bool(es_nacional) if "es_nacional" in globals() else False
+        _sub_hdr = sub_titulo_sec if "sub_titulo_sec" in globals() else ("Todos" if _es_todos_hdr else "Selección")
+        _titulo_sec_24 = (
+            f"2.4. Riesgo de Prescripción por Distrito — Top 10 ({_sub_hdr})"
+            if _es_todos_hdr
+            else f"2.4. Riesgo de Prescripción por Magistrado ({_sub_hdr})"
+        )
+        st.subheader(_titulo_sec_24)
+
+        if not df_p_act.empty and int(df_p_act.shape[0]) > 0:
+            orden_rangos_presc = (
+                list(ORDEN_RANGOS_PRESC)
+                if "ORDEN_RANGOS_PRESC" in globals()
+                else [
+                    "Prescritos (<= 0 días)",
+                    "Crítico: De 1 a 15 días",
+                    "Alto: De 16 a 30 días",
+                    "Moderado: De 31 a 60 días",
+                    "Preventivo: De 61 a 90 días",
+                    "Monitoreo: De 91 a 240 días",
+                ]
             )
-            ct_mag_rg = pd.crosstab(df_24_m["Mag_Clean"], df_24_m["Rango_Presc"]).reindex(columns=ORDEN_RANGOS_PRESC, fill_value=0)
-            t_2_4_mag = pd.DataFrame(index=ct_mag_rg.index)
-            t_2_4_mag["🔴 Prescritos (<=0d)"] = ct_mag_rg["Prescritos (<= 0 días)"]
-            t_2_4_mag["🟡 Crítico (1-15d)"] = ct_mag_rg["Crítico: De 1 a 15 días"]
-            t_2_4_mag["🟢 Alto (16-30d)"] = ct_mag_rg["Alto: De 16 a 30 días"]
-            t_2_4_mag["🔵 Moderado (31-60d)"] = ct_mag_rg["Moderado: De 31 a 60 días"]
-            t_2_4_mag["🔵 Preventivo (61-90d)"] = ct_mag_rg["Preventivo: De 61 a 90 días"]
-            t_2_4_mag["🟣 Monitoreo (91-240d)"] = ct_mag_rg["Monitoreo: De 91 a 240 días"]
-            t_2_4_mag["Total"] = t_2_4_mag.sum(axis=1)
-            t_2_4_mag = t_2_4_mag.sort_values(by=["Total", "🔴 Prescritos (<=0d)", "🟡 Crítico (1-15d)"], ascending=[False, False, False])
 
-            tot_mag_p = max(1, int(t_2_4_mag["Total"].sum()))
-            t_2_4_mag["% Part."] = (t_2_4_mag["Total"] / tot_mag_p * 100).round(2)
-            t_2_4_mag = t_2_4_mag.reset_index().rename(columns={"Mag_Clean": "Magistrado"})
-            t_2_4_mag.insert(0, "N°", [str(i) for i in range(1, len(t_2_4_mag) + 1)])
-
-            fila_tot_24m = {
-                "N°": "",
-                "Magistrado": "TOTAL POR MAGISTRADO",
-                **{c: int(t_2_4_mag[c].sum()) for c in t_2_4_mag.columns if c not in ("N°", "Magistrado", "% Part.")},
-                "% Part.": 100.0 if int(t_2_4_mag["Total"].sum()) > 0 else 0.0
+            colores_presc = {
+                "Prescritos (<= 0 días)": "#f43f5e",
+                "Crítico: De 1 a 15 días": "#fbbf24",
+                "Alto: De 16 a 30 días": "#4ade80",
+                "Moderado: De 31 a 60 días": "#2563eb",
+                "Preventivo: De 61 a 90 días": "#0ea5e9",
+                "Monitoreo: De 91 a 240 días": "#a855f7",
             }
-            t_2_4_mag = pd.concat([t_2_4_mag, pd.DataFrame([fila_tot_24m])], ignore_index=True)
-            mostrar_tabla_centrada(t_2_4_mag)
+
+            def _ajustar_hex(hex_color, factor):
+                hex_limpio = str(hex_color).lstrip("#")
+                r = max(0, min(255, int(int(hex_limpio[0:2], 16) * factor)))
+                g = max(0, min(255, int(int(hex_limpio[2:4], 16) * factor)))
+                b = max(0, min(255, int(int(hex_limpio[4:6], 16) * factor)))
+                return f"rgb({r}, {g}, {b})"
+
+            def _formato_nombre(nombre):
+                texto = str(nombre).strip()
+                if texto == "<SIN MAGISTRADO>":
+                    return "Sin Magistrado"
+                return " ".join(p.capitalize() for p in texto.split())
+
+            def _formato_distrito(dist):
+                if dist is None or str(dist).strip() in ("", "-", "None", "nan", "NaN", "<NA>"):
+                    return "Sin Distrito"
+                return " ".join(p.capitalize() for p in str(dist).strip().split())
+
+            def _detectar_col_distrito(df_ref):
+                candidatas = [
+                    "DISTRITO", "Distrito", "distrito",
+                    "DISTRITO_JUDICIAL", "Distrito_Judicial",
+                    "SEDE", "Sede", "ODANC", "Odanc",
+                    "ODANC_DISTRITO", "DISTRITO_ODANC", "NOMBRE_DISTRITO",
+                ]
+                for c in candidatas:
+                    if c in df_ref.columns:
+                        return c
+                for c in df_ref.columns:
+                    if any(k in c.lower() for k in ("distrito", "sede", "odanc")):
+                        return c
+                return None
+
+            _es_todos = bool(es_nacional) if "es_nacional" in globals() else False
+            _sub_sec = sub_titulo_sec if "sub_titulo_sec" in globals() else ("Todos" if _es_todos else "Selección")
+
+            df_24_base = df_p_act.copy()
+            col_dist = _detectar_col_distrito(df_24_base)
+            df_24_base["Distrito_Clean"] = (
+                df_24_base[col_dist].apply(_formato_distrito) if col_dist else "Distrito Actual"
+            )
+            df_24_base["Mag_Clean"] = (
+                df_24_base["MAGISTRADO"]
+                .fillna("<SIN MAGISTRADO>")
+                .astype(str)
+                .str.strip()
+                .replace({
+                    "": "<SIN MAGISTRADO>",
+                    "-": "<SIN MAGISTRADO>",
+                    "None": "<SIN MAGISTRADO>",
+                    "nan": "<SIN MAGISTRADO>",
+                })
+            )
+
+            def _obtener_distrito_mag(mag_limpio):
+                sub_d = df_24_base.loc[df_24_base["Mag_Clean"] == mag_limpio, "Distrito_Clean"]
+                sub_d = sub_d[sub_d != "Sin Distrito"]
+                if sub_d.empty:
+                    return ""
+                dist_prin = sub_d.mode().iloc[0]
+                extras = sub_d.nunique() - 1
+                return f"{dist_prin} (+{extras})" if extras > 0 else dist_prin
+
+            total_general = int(df_24_base.shape[0])
+
+            if total_general > 0:
+                if _es_todos:
+                    ct_dist = pd.crosstab(df_24_base["Distrito_Clean"], df_24_base["Rango_Presc"]).reindex(
+                        columns=orden_rangos_presc, fill_value=0
+                    )
+                    t_2_4_dist = pd.DataFrame(index=ct_dist.index)
+                    t_2_4_dist["🔴 Prescritos (<=0d)"] = ct_dist["Prescritos (<= 0 días)"]
+                    t_2_4_dist["🟡 Crítico (1-15d)"] = ct_dist["Crítico: De 1 a 15 días"]
+                    t_2_4_dist["🟢 Alto (16-30d)"] = ct_dist["Alto: De 16 a 30 días"]
+                    t_2_4_dist["🔵 Moderado (31-60d)"] = ct_dist["Moderado: De 31 a 60 días"]
+                    t_2_4_dist["🩵 Preventivo (61-90d)"] = ct_dist["Preventivo: De 61 a 90 días"]
+                    t_2_4_dist["🟣 Monitoreo (91-240d)"] = ct_dist["Monitoreo: De 91 a 240 días"]
+                    t_2_4_dist["Total"] = t_2_4_dist.sum(axis=1)
+                    t_2_4_dist = t_2_4_dist.sort_values(
+                        by=["Total", "🔴 Prescritos (<=0d)", "🟡 Crítico (1-15d)"],
+                        ascending=[False, False, False],
+                    ).iloc[:10].copy()
+
+                    tot_d_p = max(1, int(t_2_4_dist["Total"].sum()))
+                    t_2_4_dist["% Part."] = (t_2_4_dist["Total"] / tot_d_p * 100).round(2)
+                    t_2_4_dist = t_2_4_dist.reset_index().rename(columns={"Distrito_Clean": "Distrito"})
+                    t_2_4_dist.insert(0, "N°", [str(i) for i in range(1, len(t_2_4_dist) + 1)])
+
+                    fila_tot_d = {
+                        "N°": "",
+                        "Distrito": "TOTAL TOP 10 DISTRITOS",
+                        **{c: int(t_2_4_dist[c].sum()) for c in t_2_4_dist.columns if c not in ("N°", "Distrito", "% Part.")},
+                        "% Part.": 100.0 if int(t_2_4_dist["Total"].sum()) > 0 else 0.0,
+                    }
+                    t_2_4_dist = pd.concat([t_2_4_dist, pd.DataFrame([fila_tot_d])], ignore_index=True)
+                    mostrar_tabla_centrada(t_2_4_dist)
+
+                    df_graf = t_2_4_dist[t_2_4_dist["Distrito"] != "TOTAL TOP 10 DISTRITOS"].copy()
+                    items_eje = list(df_graf["Distrito"])
+                    totales_eje = [int(x) for x in df_graf["Total"]]
+                    etiquetas_eje = [f"<b>{item}</b>" for item in items_eje]
+
+                    def _sub_df_item(item):
+                        return df_24_base[df_24_base["Distrito_Clean"] == item]
+
+                    def _nombre_item(item):
+                        return item
+
+                    titulo_24 = f"Gráfico 2.4 — Top 10 Distritos por Riesgo de Prescripción ({_sub_sec})"
+                    col_foco = "Distrito_Clean"
+
+                else:
+                    ct_mag = pd.crosstab(df_24_base["Mag_Clean"], df_24_base["Rango_Presc"]).reindex(
+                        columns=orden_rangos_presc, fill_value=0
+                    )
+                    t_2_4_mag = pd.DataFrame(index=ct_mag.index)
+                    t_2_4_mag["🔴 Prescritos (<=0d)"] = ct_mag["Prescritos (<= 0 días)"]
+                    t_2_4_mag["🟡 Crítico (1-15d)"] = ct_mag["Crítico: De 1 a 15 días"]
+                    t_2_4_mag["🟢 Alto (16-30d)"] = ct_mag["Alto: De 16 a 30 días"]
+                    t_2_4_mag["🔵 Moderado (31-60d)"] = ct_mag["Moderado: De 31 a 60 días"]
+                    t_2_4_mag["🩵 Preventivo (61-90d)"] = ct_mag["Preventivo: De 61 a 90 días"]
+                    t_2_4_mag["🟣 Monitoreo (91-240d)"] = ct_mag["Monitoreo: De 91 a 240 días"]
+                    t_2_4_mag["Total"] = t_2_4_mag.sum(axis=1)
+                    t_2_4_mag = t_2_4_mag.sort_values(
+                        by=["Total", "🔴 Prescritos (<=0d)", "🟡 Crítico (1-15d)"],
+                        ascending=[False, False, False],
+                    )
+                    tot_m_p = max(1, int(t_2_4_mag["Total"].sum()))
+                    t_2_4_mag["% Part."] = (t_2_4_mag["Total"] / tot_m_p * 100).round(2)
+                    t_2_4_mag = t_2_4_mag.reset_index().rename(columns={"Mag_Clean": "Magistrado"})
+                    t_2_4_mag.insert(0, "N°", [str(i) for i in range(1, len(t_2_4_mag) + 1)])
+
+                    fila_tot_m = {
+                        "N°": "",
+                        "Magistrado": "TOTAL POR MAGISTRADO",
+                        **{c: int(t_2_4_mag[c].sum()) for c in t_2_4_mag.columns if c not in ("N°", "Magistrado", "% Part.")},
+                        "% Part.": 100.0 if int(t_2_4_mag["Total"].sum()) > 0 else 0.0,
+                    }
+                    t_2_4_mag = pd.concat([t_2_4_mag, pd.DataFrame([fila_tot_m])], ignore_index=True)
+                    mostrar_tabla_centrada(t_2_4_mag)
+
+                    df_graf = t_2_4_mag[t_2_4_mag["Magistrado"] != "TOTAL POR MAGISTRADO"].copy()
+                    items_eje = list(df_graf["Magistrado"])
+                    totales_eje = [int(x) for x in df_graf["Total"]]
+                    etiquetas_eje = []
+                    for item in items_eje:
+                        dist_lbl = _obtener_distrito_mag(item)
+                        nombre_lbl = _formato_nombre(item)
+                        if dist_lbl:
+                            etiquetas_eje.append(
+                                f"<b>{nombre_lbl}</b><br><span style='color:#94a3b8;font-size:9.5px'>{dist_lbl}</span>"
+                            )
+                        else:
+                            etiquetas_eje.append(f"<b>{nombre_lbl}</b>")
+
+                    def _sub_df_item(item):
+                        return df_24_base[df_24_base["Mag_Clean"] == item]
+
+                    def _nombre_item(item):
+                        return _formato_nombre(item)
+
+                    titulo_24 = f"Gráfico 2.4 — Riesgo de Prescripción por Magistrado ({total_general:,} Exp.)"
+                    col_foco = "Mag_Clean"
+
+                max_total_eje = max(1, max(totales_eje)) if totales_eje else 1
+                y_tope_max = max(13.5, max_total_eje * 1.18)
+                dx_3d = 0.14
+                dy_3d = y_tope_max * 0.032
+                ancho_frente = 0.52
+
+                fig_24 = go.Figure()
+
+                fig_24.add_trace(go.Scatter(
+                    x=[-0.55, len(items_eje) - 0.45, len(items_eje) - 0.45 + dx_3d, -0.55 + dx_3d, -0.55],
+                    y=[0, 0, dy_3d, dy_3d, 0],
+                    mode="lines",
+                    fill="toself",
+                    fillcolor="rgba(30, 41, 59, 0.35)",
+                    line=dict(color="rgba(148, 163, 184, 0.12)", width=1),
+                    hoverinfo="skip",
+                    showlegend=False,
+                ))
+
+                for rango in orden_rangos_presc:
+                    fig_24.add_trace(go.Scatter(
+                        x=[-10],
+                        y=[-10],
+                        mode="markers",
+                        name=rango,
+                        marker=dict(size=9, color=colores_presc[rango], line=dict(width=0)),
+                        hoverinfo="skip",
+                        showlegend=True,
+                    ))
+
+                for idx, item in enumerate(items_eje):
+                    y_base = 0.0
+                    x0 = idx - ancho_frente / 2
+                    x1 = idx + ancho_frente / 2
+                    total_item = totales_eje[idx]
+                    pct_item = (total_item / total_general * 100) if total_general > 0 else 0.0
+                    sub_item = _sub_df_item(item)
+                    nombre_hover = _nombre_item(item)
+                    dist_hover = "" if _es_todos else _obtener_distrito_mag(item)
+                    linea_dist = f"Distrito: <b>{dist_hover}</b><br>" if dist_hover else ""
+
+                    for rango in orden_rangos_presc:
+                        cant_seg = int((sub_item["Rango_Presc"] == rango).sum())
+                        if cant_seg <= 0:
+                            continue
+
+                        h_seg = float(cant_seg)
+                        y_top = y_base + h_seg
+                        base_color = colores_presc[rango]
+
+                        color_frente = base_color
+                        color_tapa = _ajustar_hex(base_color, 1.20)
+                        color_lateral = _ajustar_hex(base_color, 0.76)
+                        color_borde = _ajustar_hex(base_color, 1.05)
+
+                        pct_seg = (cant_seg / total_item * 100) if total_item > 0 else 0.0
+                        hover_txt = (
+                            f"<b>{nombre_hover}</b><br>"
+                            f"{linea_dist}"
+                            f"{rango}: <b>{cant_seg}</b> exp. ({pct_seg:.1f}%)<br>"
+                            f"Total: <b>{total_item:,}</b> exp. ({pct_item:.1f}%)<extra></extra>"
+                        )
+
+                        fig_24.add_trace(go.Scatter(
+                            x=[x0, x1, x1, x0, x0],
+                            y=[y_base, y_base, y_top, y_top, y_base],
+                            mode="lines",
+                            fill="toself",
+                            fillcolor=color_frente,
+                            line=dict(color=color_borde, width=0.8),
+                            hovertemplate=hover_txt,
+                            showlegend=False,
+                        ))
+
+                        fig_24.add_trace(go.Scatter(
+                            x=[x1, x1 + dx_3d, x1 + dx_3d, x1, x1],
+                            y=[y_base, y_base + dy_3d, y_top + dy_3d, y_top, y_base],
+                            mode="lines",
+                            fill="toself",
+                            fillcolor=color_lateral,
+                            line=dict(color=color_borde, width=0.8),
+                            hovertemplate=hover_txt,
+                            showlegend=False,
+                        ))
+
+                        fig_24.add_trace(go.Scatter(
+                            x=[x0, x0 + dx_3d, x1 + dx_3d, x1, x0],
+                            y=[y_top, y_top + dy_3d, y_top + dy_3d, y_top, y_top],
+                            mode="lines",
+                            fill="toself",
+                            fillcolor=color_tapa,
+                            line=dict(color=color_borde, width=0.8),
+                            hovertemplate=hover_txt,
+                            showlegend=False,
+                        ))
+
+                        if (h_seg / y_tope_max) >= 0.04:
+                            fig_24.add_trace(go.Scatter(
+                                x=[idx + dx_3d * 0.5],
+                                y=[y_base + h_seg * 0.5 + dy_3d * 0.5],
+                                mode="text",
+                                text=[f"<b>{cant_seg}</b>"],
+                                textposition="middle center",
+                                textfont=dict(size=11, color="#f8fafc"),
+                                hovertemplate=hover_txt,
+                                showlegend=False,
+                            ))
+
+                        y_base = y_top
+
+                    fig_24.add_trace(go.Scatter(
+                        x=[idx + dx_3d * 0.5],
+                        y=[y_base + dy_3d + (y_tope_max * 0.025)],
+                        mode="text",
+                        text=[f"<b>{total_item:,}</b> ({pct_item:.1f}%)"],
+                        textposition="top center",
+                        textfont=dict(size=11, color="#f8fafc"),
+                        hoverinfo="skip",
+                        showlegend=False,
+                    ))
+
+                fig_24.update_layout(
+                    title=dict(
+                        text=titulo_24,
+                        font=dict(size=13.5, color="#f8fafc"),
+                        x=0.01,
+                        y=0.96,
+                    ),
+                    template="plotly_dark",
+                    paper_bgcolor="#111827",
+                    plot_bgcolor="#0f172a",
+                    height=465,
+                    margin=dict(l=40, r=25, t=75, b=90),
+                    showlegend=True,
+                    legend=dict(
+                        orientation="h",
+                        x=0.01,
+                        y=1.06,
+                        xanchor="left",
+                        yanchor="bottom",
+                        bgcolor="rgba(15, 23, 42, 0.0)",
+                        font=dict(size=10.5, color="#e2e8f0"),
+                    ),
+                    xaxis=dict(
+                        tickmode="array",
+                        tickvals=list(range(len(items_eje))),
+                        ticktext=etiquetas_eje,
+                        tickangle=0,
+                        range=[-0.65, max(0.35, len(items_eje) - 0.3)],
+                        showgrid=False,
+                        zeroline=False,
+                        tickfont=dict(size=10, color="#e2e8f0"),
+                    ),
+                    yaxis=dict(
+                        range=[0, y_tope_max],
+                        showgrid=True,
+                        gridcolor="rgba(148, 163, 184, 0.08)",
+                        zeroline=False,
+                        tickfont=dict(size=11, color="#94a3b8"),
+                    ),
+                    hoverlabel=dict(
+                        bgcolor="#0f172a",
+                        bordercolor=colores_presc["Monitoreo: De 91 a 240 días"],
+                        font_size=12,
+                        font_color="#f8fafc",
+                    ),
+                )
+
+                st.plotly_chart(fig_24, use_container_width=True)
+
+                conteo_rango = (
+                    df_24_base["Rango_Presc"]
+                    .value_counts()
+                    .reindex(orden_rangos_presc, fill_value=0)
+                )
+
+                n_monit = int(conteo_rango["Monitoreo: De 91 a 240 días"])
+                n_prev = int(conteo_rango["Preventivo: De 61 a 90 días"])
+                n_mod = int(conteo_rango["Moderado: De 31 a 60 días"])
+                n_alto = int(conteo_rango["Alto: De 16 a 30 días"])
+                n_crit = int(conteo_rango["Crítico: De 1 a 15 días"])
+                n_presc = int(conteo_rango["Prescritos (<= 0 días)"])
+
+                n_seg_prev_mod = n_prev + n_mod
+                n_atenc_inm = n_presc + n_crit + n_alto
+
+                def _foco_entidad(rangos_lista):
+                    sub = df_24_base[df_24_base["Rango_Presc"].isin(rangos_lista)]
+                    if sub.empty:
+                        return ""
+                    top_s = sub.groupby(col_foco).size().sort_values(ascending=False)
+                    raw_top = top_s.index[0]
+                    cant_top = int(top_s.iloc[0])
+                    if _es_todos:
+                        return f" (mayor foco en {raw_top}: {cant_top:,} exp.)"
+                    nombre_top = _formato_nombre(raw_top)
+                    dist_top = _obtener_distrito_mag(raw_top)
+                    extra_d = f" — {dist_top}" if dist_top else ""
+                    return f" (mayor foco en {nombre_top}{extra_d}: {cant_top:,} exp.)"
+
+                pct_monit = (n_monit / total_general * 100) if total_general else 0.0
+                pct_prev_mod = (n_seg_prev_mod / total_general * 100) if total_general else 0.0
+                pct_inm = (n_atenc_inm / total_general * 100) if total_general else 0.0
+
+                foco_monit = _foco_entidad(["Monitoreo: De 91 a 240 días"])
+                foco_prev_mod = _foco_entidad(["Preventivo: De 61 a 90 días", "Moderado: De 31 a 60 días"])
+                foco_inm = _foco_entidad(["Prescritos (<= 0 días)", "Crítico: De 1 a 15 días", "Alto: De 16 a 30 días"])
+
+                encabezado_lectura = (
+                    "⚖️ Lectura Jurídica de Priorización por Distrito"
+                    if _es_todos
+                    else "⚖️ Lectura Jurídica de Priorización"
+                )
+
+                st.markdown(
+                    f"""
+                    <div style="background-color:#0f172a; border-left:4px solid #f43f5e; border-radius:6px; padding:14px 18px; margin-top:8px;">
+                        <div style="font-weight:700; font-size:14px; color:#f8fafc; margin-bottom:8px;">
+                            {encabezado_lectura} (sobre {total_general:,} exp.):
+                        </div>
+                        <div style="font-size:13px; color:#e2e8f0; line-height:1.6;">
+                            • <span style="color:#a855f7; font-weight:600;">Monitoreo Ordinario (91 a 240 días):</span>
+                            <b>{n_monit:,}</b> exp. ({pct_monit:.1f}%) — Tramitación y seguimiento regular{foco_monit}.<br>
+                            • <span style="color:#0ea5e9; font-weight:600;">Seguimiento Preventivo y Moderado (31 a 90 días):</span>
+                            <b>{n_seg_prev_mod:,}</b> exp. ({pct_prev_mod:.1f}%) — Requiere control de impulsos procesales ({n_prev} Preventivos y {n_mod} Moderados){foco_prev_mod}.<br>
+                            • <span style="color:#f43f5e; font-weight:600;">Atención Inmediata (Prescritos / &lt;= 30 días):</span>
+                            <b>{n_atenc_inm:,}</b> exp. ({pct_inm:.1f}%) — Máxima prioridad por prescripción o proximidad crítica ({n_presc} Prescritos, {n_crit} Críticos y {n_alto} Altos){foco_inm}.
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
     # --------------------------------------------------------------------------
     # PESTAÑA 3: PRODUCCIÓN MENSUAL Y PRONUNCIAMIENTOS (CUADRO + GRÁFICO)
@@ -2769,47 +3496,79 @@ else:
             st.markdown("---")
 
             # ======================================================================
-            # BLOQUE 3.4: PRODUCCIÓN POR MAGISTRADO + GRÁFICO LOLLIPOP EJECUTIVO
+            # BLOQUE 3.4: PRODUCCIÓN POR DISTRITO (SI 'TODOS') O POR MAGISTRADO
             # ======================================================================
-            st.subheader(f"3.4. Producción por Magistrado — {periodo_lbl} ({sub_titulo_sec})")
-            t_3_4 = generar_cuadro_produccion_mes_actual(
-                df_pr_detalle,
-                "Magistrado_Prod",
-                "Magistrado",
-                f"TOTAL {periodo_lbl.upper()} ({'TODOS' if es_nacional else dist_sel})"
-            )
+            modo_34_distrito = es_nacional
+            etiqueta_34_sec = "por Distrito — Mes Actual" if modo_34_distrito else "por Magistrado"
+            st.subheader(f"3.4. Producción {etiqueta_34_sec} — {periodo_lbl} ({sub_titulo_sec})")
+
+            if modo_34_distrito:
+                df_base_34 = df_pr_mes_act.copy()
+                if "Distrito_Norm" in df_base_34.columns:
+                    df_base_34["Distrito_34"] = np.where(
+                        df_base_34["Distrito_Norm"] == "A.N.C. SEDE CENTRAL",
+                        "A.N.C. SEDE CENTRAL",
+                        df_base_34["Distrito_Norm"].fillna("NO ESPECIFICADO").astype(str).str.strip().str.title()
+                    )
+                else:
+                    df_base_34["Distrito_34"] = "NO ESPECIFICADO"
+
+                t_3_4 = generar_cuadro_produccion_mes_actual(
+                    df_base_34,
+                    "Distrito_34",
+                    "Distrito",
+                    f"TOTAL {periodo_lbl.upper()} (TODOS)"
+                )
+                col_dim_34 = "Distrito"
+            else:
+                t_3_4 = generar_cuadro_produccion_mes_actual(
+                    df_pr_detalle,
+                    "Magistrado_Prod",
+                    "Magistrado",
+                    f"TOTAL {periodo_lbl.upper()} ({dist_sel})"
+                )
+                col_dim_34 = "Magistrado"
+
             if not t_3_4.empty:
-                mask_no_tot = ~t_3_4["Magistrado"].str.upper().str.startswith("TOTAL")
+                mask_no_tot = ~t_3_4[col_dim_34].str.upper().str.startswith("TOTAL")
                 nums_34 = [f"{i}. " for i in range(1, int(mask_no_tot.sum()) + 1)]
-                t_3_4.loc[mask_no_tot, "Magistrado"] = nums_34 + t_3_4.loc[mask_no_tot, "Magistrado"].astype(str)
+                t_3_4.loc[mask_no_tot, col_dim_34] = nums_34 + t_3_4.loc[mask_no_tot, col_dim_34].astype(str)
 
                 mostrar_tabla_centrada(t_3_4)
                 df_g_34 = t_3_4[mask_no_tot].iloc[::-1].copy()
-                df_g_34["Magistrado"] = df_g_34["Magistrado"].str.replace(r"^\d+\.\s*", "", regex=True)
+                df_g_34[col_dim_34] = df_g_34[col_dim_34].str.replace(r"^\d+\.\s*", "", regex=True)
                 if not df_g_34.empty:
                     max_34 = max(1, int(df_g_34["Total"].max()))
-                    med_mag = float(t_3_4[~t_3_4["Magistrado"].str.upper().str.startswith("TOTAL")]["Total"].median())
+                    med_34 = float(t_3_4[mask_no_tot]["Total"].median())
+                    etq_entidad_34 = "Distrito" if modo_34_distrito else "Magistrado"
+                    icono_entidad_34 = "📍" if modo_34_distrito else "⚖️"
+                    titulo_g34 = (
+                        f"Gráfico 3.4 — Ranking de Producción por Distrito ({periodo_lbl})"
+                        if modo_34_distrito
+                        else f"Gráfico 3.4 — Ranking de Producción por Magistrado ({periodo_lbl})"
+                    )
+
                     fig_3_4 = go.Figure()
                     for _, r_m in df_g_34.iterrows():
                         fig_3_4.add_trace(go.Scatter(
-                            x=[0, int(r_m["Total"])], y=[r_m["Magistrado"], r_m["Magistrado"]],
+                            x=[0, int(r_m["Total"])], y=[r_m[col_dim_34], r_m[col_dim_34]],
                             mode="lines", line=dict(color="#4f46e5", width=3), showlegend=False, hoverinfo="skip"
                         ))
                     custom_34 = np.stack([df_g_34["Resoluciones"], df_g_34["Informes"], df_g_34["% Part."]], axis=-1)
                     fig_3_4.add_trace(go.Scatter(
-                        x=df_g_34["Total"], y=df_g_34["Magistrado"], mode="markers+text",
+                        x=df_g_34["Total"], y=df_g_34[col_dim_34], mode="markers+text",
                         marker=dict(size=13, color="#818cf8", line=dict(color="#ffffff", width=1.8)),
                         text=[f"  <b>{int(r['Total']):,}</b> ({r['% Part.']:.1f}%)" for _, r in df_g_34.iterrows()],
                         textposition="middle right", textfont=dict(size=11, color="#f8fafc"), customdata=custom_34,
-                        hovertemplate="<b>⚖️ Magistrado:</b> %{y}<br><b>📊 Total:</b> %{x:,} (%{customdata[2]:.2f}%)<br><b>📘 Resoluciones:</b> %{customdata[0]:,} | <b>📙 Informes:</b> %{customdata[1]:,}<extra></extra>"
+                        hovertemplate=f"<b>{icono_entidad_34} {etq_entidad_34}:</b> %{{y}}<br><b>📊 Total:</b> %{{x:,}} (%{{customdata[2]:.2f}}%)<br><b>📘 Resoluciones:</b> %{{customdata[0]:,}} | <b>📙 Informes:</b> %{{customdata[1]:,}}<extra></extra>"
                     ))
                     fig_3_4.add_vline(
-                        x=med_mag, line_dash="dash", line_color="#f59e0b", line_width=1.8,
-                        annotation_text=f"Mediana ({med_mag:.0f} exp.)", annotation_position="top right",
+                        x=med_34, line_dash="dash", line_color="#f59e0b", line_width=1.8,
+                        annotation_text=f"Mediana ({med_34:.0f} exp.)", annotation_position="top right",
                         annotation_font=dict(color="#fbbf24", size=11)
                     )
                     fig_3_4.update_layout(
-                        title=dict(text=f"Gráfico 3.4 — Ranking de Producción por Magistrado ({periodo_lbl})", font=dict(size=13.5, color="#f8fafc"), x=0.01),
+                        title=dict(text=titulo_g34, font=dict(size=13.5, color="#f8fafc"), x=0.01),
                         template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
                         xaxis=dict(title="Total de Pronunciamientos (Resoluciones + Informes)", range=[0, max_34 * 1.24], gridcolor="rgba(148, 163, 184, 0.14)"),
                         yaxis=dict(title="", tickfont=dict(size=11, color="#f8fafc")), showlegend=False,
@@ -2817,85 +3576,87 @@ else:
                     )
                     st.plotly_chart(fig_3_4, use_container_width=True)
 
-            st.markdown("---")
+            
+            if not es_nacional:
+                st.markdown("---")
 
-            # ======================================================================
-            # BLOQUE 3.5: ESTRUCTURA OPERATIVA MAGISTRADO -> ASISTENTES JUDICIALES
-            # ======================================================================
-            st.subheader(f"3.5. Estructura Operativa: Magistrado / Despacho y sus Asistentes — {periodo_lbl}")
-            st.caption("Nota metodológica: Desglose jerárquico por Magistrado y usuario registrado en la descarga del proyecto (USUARIO DESCARGO PROYECTO).")
+                # ======================================================================
+                # BLOQUE 3.5: ESTRUCTURA OPERATIVA MAGISTRADO -> ASISTENTES JUDICIALES
+                # ======================================================================
+                st.subheader(f"3.5. Estructura Operativa: Magistrado / Despacho y sus Asistentes — {periodo_lbl}")
+                st.caption("Nota metodológica: Desglose jerárquico por Magistrado y usuario registrado en la descarga del proyecto (USUARIO DESCARGO PROYECTO).")
 
-            t_3_5 = generar_cuadro_jerarquico_asistentes(
-                df_pr_detalle,
-                f"TOTAL {periodo_lbl.upper()} ({'TODOS' if es_nacional else dist_sel})"
-            )
-            if not t_3_5.empty:
-                def resaltar_jerarquia(row):
-                    txt = str(row["Magistrado / Despacho → Asistente Judicial"])
-                    if txt.startswith("🏛️") or txt.startswith("TOTAL"):
-                        return ["background-color: #1e293b; font-weight: bold; color: #f8fafc;"] * len(row)
-                    return ["background-color: #0f172a; color: #cbd5e1;"] * len(row)
-
-                cols_centrar_35 = ["Resoluciones", "Informes", "Total", "% Despacho", "% Total"]
-                styler_35 = (
-                    t_3_5.style
-                    .hide(axis="index")
-                    .apply(resaltar_jerarquia, axis=1)
-                    .set_properties(subset=cols_centrar_35, **{"text-align": "center"})
-                    .set_properties(subset=[t_3_5.columns[0]], **{"text-align": "left"})
-                    .set_table_styles([
-                        {"selector": "table", "props": [("width", "100%"), ("border-collapse", "collapse"), ("font-size", "13px")]},
-                        {"selector": "thead th", "props": [
-                            ("background-color", "#1e293b"), ("color", "#f8fafc"), ("font-weight", "600"),
-                            ("padding", "10px 12px"), ("border-bottom", "2px solid #334155"),
-                            ("position", "sticky"), ("top", "0"), ("z-index", "1")
-                        ]},
-                        {"selector": "thead th.col0", "props": [("text-align", "left")]},
-                        {"selector": "thead th:not(.col0)", "props": [("text-align", "center")]},
-                        {"selector": "td", "props": [("padding", "8px 12px"), ("border-bottom", "1px solid #1e293b")]},
-                    ])
+                t_3_5 = generar_cuadro_jerarquico_asistentes(
+                    df_pr_detalle,
+                    f"TOTAL {periodo_lbl.upper()} ({dist_sel})"
                 )
-                tabla_html_35 = styler_35.to_html(table_attributes='style="width: 100%; border-collapse: collapse;"')
-                html_35 = f'<div style="width: 100%; max-height: 620px; overflow-y: auto; border: 1px solid #334155; border-radius: 8px;">{tabla_html_35}</div>'
-                st.markdown(html_35, unsafe_allow_html=True)
+                if not t_3_5.empty:
+                    def resaltar_jerarquia(row):
+                        txt = str(row["Magistrado / Despacho → Asistente Judicial"])
+                        if txt.startswith("🏛️") or txt.startswith("TOTAL"):
+                            return ["background-color: #1e293b; font-weight: bold; color: #f8fafc;"] * len(row)
+                        return ["background-color: #0f172a; color: #cbd5e1;"] * len(row)
 
-                df_g_35 = df_pr_detalle.groupby(["Magistrado_Prod", "Asistente_Prod"]).size().reset_index(name="Cantidad")
-                top_mags_35 = df_pr_detalle.groupby("Magistrado_Prod").size().sort_values(ascending=False).index.tolist()
-                df_g_35 = df_g_35[df_g_35["Magistrado_Prod"].isin(top_mags_35)].copy()
+                    cols_centrar_35 = ["Resoluciones", "Informes", "Total", "% Despacho", "% Total"]
+                    styler_35 = (
+                        t_3_5.style
+                        .hide(axis="index")
+                        .apply(resaltar_jerarquia, axis=1)
+                        .set_properties(subset=cols_centrar_35, **{"text-align": "center"})
+                        .set_properties(subset=[t_3_5.columns[0]], **{"text-align": "left"})
+                        .set_table_styles([
+                            {"selector": "table", "props": [("width", "100%"), ("border-collapse", "collapse"), ("font-size", "13px")]},
+                            {"selector": "thead th", "props": [
+                                ("background-color", "#1e293b"), ("color", "#f8fafc"), ("font-weight", "600"),
+                                ("padding", "10px 12px"), ("border-bottom", "2px solid #334155"),
+                                ("position", "sticky"), ("top", "0"), ("z-index", "1")
+                            ]},
+                            {"selector": "thead th.col0", "props": [("text-align", "left")]},
+                            {"selector": "thead th:not(.col0)", "props": [("text-align", "center")]},
+                            {"selector": "td", "props": [("padding", "8px 12px"), ("border-bottom", "1px solid #1e293b")]},
+                        ])
+                    )
+                    tabla_html_35 = styler_35.to_html(table_attributes='style="width: 100%; border-collapse: collapse;"')
+                    html_35 = f'<div style="width: 100%; max-height: 620px; overflow-y: auto; border: 1px solid #334155; border-radius: 8px;">{tabla_html_35}</div>'
+                    st.markdown(html_35, unsafe_allow_html=True)
 
-                if not df_g_35.empty:
-                    tot_global_35 = max(1, int(df_g_35["Cantidad"].sum()))
-                    df_tot_desp = df_g_35.groupby("Magistrado_Prod", as_index=False)["Cantidad"].sum().rename(columns={"Cantidad": "Total_Despacho"})
-                    df_tot_desp["Pct_Despacho"] = (df_tot_desp["Total_Despacho"] / tot_global_35 * 100.0).round(1)
-                    max_x_35 = max(1, int(df_tot_desp["Total_Despacho"].max()))
+                    df_g_35 = df_pr_detalle.groupby(["Magistrado_Prod", "Asistente_Prod"]).size().reset_index(name="Cantidad")
+                    top_mags_35 = df_pr_detalle.groupby("Magistrado_Prod").size().sort_values(ascending=False).index.tolist()
+                    df_g_35 = df_g_35[df_g_35["Magistrado_Prod"].isin(top_mags_35)].copy()
 
-                    fig_3_5 = px.bar(
-                        df_g_35, x="Cantidad", y="Magistrado_Prod", color="Asistente_Prod", orientation="h",
-                        category_orders={"Magistrado_Prod": top_mags_35}, text="Cantidad",
-                        title=f"Gráfico 3.5 — Distribución de Producción por Asistente ({periodo_lbl})"
-                    )
-                    fig_3_5.update_traces(
-                        textposition="inside", insidetextanchor="middle", textfont=dict(size=10.5, color="#ffffff"),
-                        hovertemplate="<b>🏛️ Magistrado:</b> %{y}<br><b>🧑‍💼 Asistente:</b> %{fullData.name}<br><b>📊 Producción:</b> %{x:,}<extra></extra>"
-                    )
-                    fig_3_5.add_trace(go.Scatter(
-                        x=df_tot_desp["Total_Despacho"],
-                        y=df_tot_desp["Magistrado_Prod"],
-                        mode="text",
-                        text=[f"  <b>{int(r['Total_Despacho']):,}</b> ({r['Pct_Despacho']:.1f}%)" for _, r in df_tot_desp.iterrows()],
-                        textposition="middle right",
-                        textfont=dict(size=11, color="#f8fafc"),
-                        showlegend=False,
-                        hoverinfo="skip"
-                    ))
-                    fig_3_5.update_layout(
-                        template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
-                        barmode="stack", showlegend=False,
-                        xaxis=dict(title="Total de Producción", range=[0, max_x_35 * 1.18], gridcolor="rgba(148, 163, 184, 0.14)"),
-                        yaxis=dict(title="", tickfont=dict(size=11, color="#f8fafc")),
-                        height=max(340, len(top_mags_35) * 36 + 90), margin=dict(l=15, r=30, t=48, b=35)
-                    )
-                    st.plotly_chart(fig_3_5, use_container_width=True)
+                    if not df_g_35.empty:
+                        tot_global_35 = max(1, int(df_g_35["Cantidad"].sum()))
+                        df_tot_desp = df_g_35.groupby("Magistrado_Prod", as_index=False)["Cantidad"].sum().rename(columns={"Cantidad": "Total_Despacho"})
+                        df_tot_desp["Pct_Despacho"] = (df_tot_desp["Total_Despacho"] / tot_global_35 * 100.0).round(1)
+                        max_x_35 = max(1, int(df_tot_desp["Total_Despacho"].max()))
+
+                        fig_3_5 = px.bar(
+                            df_g_35, x="Cantidad", y="Magistrado_Prod", color="Asistente_Prod", orientation="h",
+                            category_orders={"Magistrado_Prod": top_mags_35}, text="Cantidad",
+                            title=f"Gráfico 3.5 — Distribución de Producción por Asistente ({periodo_lbl})"
+                        )
+                        fig_3_5.update_traces(
+                            textposition="inside", insidetextanchor="middle", textfont=dict(size=10.5, color="#ffffff"),
+                            hovertemplate="<b>🏛️ Magistrado:</b> %{y}<br><b>🧑‍💼 Asistente:</b> %{fullData.name}<br><b>📊 Producción:</b> %{x:,}<extra></extra>"
+                        )
+                        fig_3_5.add_trace(go.Scatter(
+                            x=df_tot_desp["Total_Despacho"],
+                            y=df_tot_desp["Magistrado_Prod"],
+                            mode="text",
+                            text=[f"  <b>{int(r['Total_Despacho']):,}</b> ({r['Pct_Despacho']:.1f}%)" for _, r in df_tot_desp.iterrows()],
+                            textposition="middle right",
+                            textfont=dict(size=11, color="#f8fafc"),
+                            showlegend=False,
+                            hoverinfo="skip"
+                        ))
+                        fig_3_5.update_layout(
+                            template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
+                            barmode="stack", showlegend=False,
+                            xaxis=dict(title="Total de Producción", range=[0, max_x_35 * 1.18], gridcolor="rgba(148, 163, 184, 0.14)"),
+                            yaxis=dict(title="", tickfont=dict(size=11, color="#f8fafc")),
+                            height=max(340, len(top_mags_35) * 36 + 90), margin=dict(l=15, r=30, t=48, b=35)
+                        )
+                        st.plotly_chart(fig_3_5, use_container_width=True)
                 
 
     # ==========================================================================
@@ -3593,92 +4354,114 @@ else:
         # 2.3. RIESGO DE PRESCRIPCIÓN POR MAGISTRADO (CUADRO + GRÁFICO 2.3)
         # ======================================================================
         if not df_p_act.empty:
-            df_p_mag_pdf = df_p_act.copy()
+                df_p_mag_pdf = df_p_act.copy()
+                col_23_pdf = "Distrito" if es_nacional else "Magistrado"
 
-            cols_mag_cand = [
-                c for c in df_p_mag_pdf.columns
-                if any(k in norm_txt(str(c)) for k in ["MAGISTRADO", "RESPONSABLE", "JUEZ", "VOCAL", "PONENTE", "DESPACHO", "UNIDAD"])
-            ]
-            if cols_mag_cand:
-                col_mag_p = next(
-                    (c for c in cols_mag_cand if any(k in norm_txt(str(c)) for k in ["MAGISTRADO", "RESPONSABLE", "JUEZ", "VOCAL"])),
-                    cols_mag_cand[0]
-                )
-                df_p_mag_pdf["_Mag_Grp"] = df_p_mag_pdf[col_mag_p].fillna("SIN ASIGNAR").astype(str).str.strip()
-                df_p_mag_pdf.loc[df_p_mag_pdf["_Mag_Grp"] == "", "_Mag_Grp"] = "SIN ASIGNAR"
-            else:
-                df_p_mag_pdf["_Mag_Grp"] = "SIN MAGISTRADO REGISTRADO"
+                if es_nacional:
+                    cols_dist_23 = [
+                        c for c in df_p_mag_pdf.columns
+                        if norm_txt(str(c)) in {"DISTRITO_NORM", "DISTRITO", "ODANC", "DISTRITO_JUDICIAL"}
+                    ]
+                    if cols_dist_23:
+                        col_dist_p = next(
+                            (c for c in cols_dist_23 if norm_txt(str(c)) == "DISTRITO_NORM"),
+                            cols_dist_23[0]
+                        )
+                        df_p_mag_pdf["_Mag_Grp"] = df_p_mag_pdf[col_dist_p].fillna("SIN DISTRITO").astype(str).str.strip()
+                        df_p_mag_pdf.loc[df_p_mag_pdf["_Mag_Grp"] == "", "_Mag_Grp"] = "SIN DISTRITO"
+                    else:
+                        df_p_mag_pdf["_Mag_Grp"] = "SIN DISTRITO REGISTRADO"
+                else:
+                    cols_mag_cand = [
+                        c for c in df_p_mag_pdf.columns
+                        if any(k in norm_txt(str(c)) for k in ["MAGISTRADO", "RESPONSABLE", "JUEZ", "VOCAL", "PONENTE", "DESPACHO", "UNIDAD"])
+                    ]
+                    if cols_mag_cand:
+                        col_mag_p = next(
+                            (c for c in cols_mag_cand if any(k in norm_txt(str(c)) for k in ["MAGISTRADO", "RESPONSABLE", "JUEZ", "VOCAL"])),
+                            cols_mag_cand[0]
+                        )
+                        df_p_mag_pdf["_Mag_Grp"] = df_p_mag_pdf[col_mag_p].fillna("SIN ASIGNAR").astype(str).str.strip()
+                        df_p_mag_pdf.loc[df_p_mag_pdf["_Mag_Grp"] == "", "_Mag_Grp"] = "SIN ASIGNAR"
+                    else:
+                        df_p_mag_pdf["_Mag_Grp"] = "SIN MAGISTRADO REGISTRADO"
 
-            if "Rango_Presc" in df_p_mag_pdf.columns:
-                s_rng_p = df_p_mag_pdf["Rango_Presc"].fillna("").astype(str).apply(norm_txt)
-            elif "Dias_Calc" in df_p_mag_pdf.columns:
-                def _rng_p_dias(d):
-                    if pd.isna(d):
+                if "Rango_Presc" in df_p_mag_pdf.columns:
+                    s_rng_p = df_p_mag_pdf["Rango_Presc"].fillna("").astype(str).apply(norm_txt)
+                elif "Dias_Calc" in df_p_mag_pdf.columns:
+                    def _rng_p_dias(d):
+                        if pd.isna(d):
+                            return "MONITOREO: DE 91 A 240"
+                        d = float(d)
+                        if d <= 0:
+                            return "PRESCRITOS (<= 0"
+                        if d <= 15:
+                            return "CRITICO: DE 1 A 15"
+                        if d <= 30:
+                            return "ALTO: DE 16 A 30"
+                        if d <= 60:
+                            return "MODERADO: DE 31 A 60"
+                        if d <= 90:
+                            return "PREVENTIVO: DE 61 A 90"
                         return "MONITOREO: DE 91 A 240"
-                    d = float(d)
-                    if d <= 0:
-                        return "PRESCRITOS (<= 0"
-                    if d <= 15:
-                        return "CRITICO: DE 1 A 15"
-                    if d <= 30:
-                        return "ALTO: DE 16 A 30"
-                    if d <= 60:
-                        return "MODERADO: DE 31 A 60"
-                    if d <= 90:
-                        return "PREVENTIVO: DE 61 A 90"
-                    return "MONITOREO: DE 91 A 240"
-                s_rng_p = pd.to_numeric(df_p_mag_pdf["Dias_Calc"], errors="coerce").apply(_rng_p_dias).apply(norm_txt)
-            else:
-                s_rng_p = pd.Series("MONITOREO: DE 91 A 240", index=df_p_mag_pdf.index)
+                    s_rng_p = pd.to_numeric(df_p_mag_pdf["Dias_Calc"], errors="coerce").apply(_rng_p_dias).apply(norm_txt)
+                else:
+                    s_rng_p = pd.Series("MONITOREO: DE 91 A 240", index=df_p_mag_pdf.index)
 
-            rangos_23 = [
-                ("Prescritos (<=0d)", ["PRESCRIT", "<= 0", "<=0"]),
-                ("Crítico (1-15d)", ["CRITICO", "1 A 15", "1-15"]),
-                ("Alto (16-30d)", ["ALTO", "16 A 30", "16-30"]),
-                ("Moderado (31-60d)", ["MODERADO", "31 A 60", "31-60"]),
-                ("Preventivo (61-90d)", ["PREVENTIVO", "61 A 90", "61-90"]),
-                ("Monitoreo (91-240d)", ["MONITOREO", "91 A 240", "91-240"]),
-            ]
+                rangos_23 = [
+                    ("Prescritos (<=0d)", ["PRESCRIT", "<= 0", "<=0"]),
+                    ("Crítico (1-15d)", ["CRITICO", "1 A 15", "1-15"]),
+                    ("Alto (16-30d)", ["ALTO", "16 A 30", "16-30"]),
+                    ("Moderado (31-60d)", ["MODERADO", "31 A 60", "31-60"]),
+                    ("Preventivo (61-90d)", ["PREVENTIVO", "61 A 90", "61-90"]),
+                    ("Monitoreo (91-240d)", ["MONITOREO", "91 A 240", "91-240"]),
+                ]
 
-            filas_23 = []
-            for mag_nom, grp_m in df_p_mag_pdf.groupby("_Mag_Grp", dropna=False):
-                rng_g = s_rng_p.loc[grp_m.index]
-                fila_m = {"Magistrado": str(mag_nom)}
-                for lbl_c, pats in rangos_23:
-                    mask_c = pd.Series(False, index=grp_m.index)
-                    for pat in pats:
-                        mask_c = mask_c | rng_g.str.contains(pat, regex=False, na=False)
-                    fila_m[lbl_c] = int(mask_c.sum())
-                fila_m["Total"] = int(len(grp_m))
-                fila_m["% Part."] = round(len(grp_m) / max(1, tot_presc_pdf) * 100, 2)
-                filas_23.append(fila_m)
+                filas_23 = []
+                for mag_nom, grp_m in df_p_mag_pdf.groupby("_Mag_Grp", dropna=False):
+                    rng_g = s_rng_p.loc[grp_m.index]
+                    fila_m = {col_23_pdf: str(mag_nom)}
+                    for lbl_c, pats in rangos_23:
+                        mask_c = pd.Series(False, index=grp_m.index)
+                        for pat in pats:
+                            mask_c = mask_c | rng_g.str.contains(pat, regex=False, na=False)
+                        fila_m[lbl_c] = int(mask_c.sum())
+                    fila_m["Total"] = int(len(grp_m))
+                    fila_m["% Part."] = round(len(grp_m) / max(1, tot_presc_pdf) * 100, 2)
+                    filas_23.append(fila_m)
 
-            if filas_23:
-                df_23_ord = pd.DataFrame(filas_23).sort_values(
-                    by=["Total", "Prescritos (<=0d)", "Crítico (1-15d)"],
-                    ascending=[False, False, False]
-                ).reset_index(drop=True)
-                df_23_ord.insert(0, "N°", [str(i) for i in range(1, len(df_23_ord) + 1)])
+                if filas_23:
+                    df_23_ord = pd.DataFrame(filas_23).sort_values(
+                        by=["Total", "Prescritos (<=0d)", "Crítico (1-15d)"],
+                        ascending=[False, False, False]
+                    ).reset_index(drop=True)
+                    df_23_ord.insert(0, "N°", [str(i) for i in range(1, len(df_23_ord) + 1)])
 
-                fila_tot_23 = {
-                    "N°": "",
-                    "Magistrado": f"TOTAL POR MAGISTRADO ({sub_titulo_sec})",
-                    "Prescritos (<=0d)": int(df_23_ord["Prescritos (<=0d)"].sum()),
-                    "Crítico (1-15d)": int(df_23_ord["Crítico (1-15d)"].sum()),
-                    "Alto (16-30d)": int(df_23_ord["Alto (16-30d)"].sum()),
-                    "Moderado (31-60d)": int(df_23_ord["Moderado (31-60d)"].sum()),
-                    "Preventivo (61-90d)": int(df_23_ord["Preventivo (61-90d)"].sum()),
-                    "Monitoreo (91-240d)": int(df_23_ord["Monitoreo (91-240d)"].sum()),
-                    "Total": int(df_23_ord["Total"].sum()),
-                    "% Part.": 100.0
-                }
-                t_2_3_mag_pdf = pd.concat([df_23_ord, pd.DataFrame([fila_tot_23])], ignore_index=True)
+                    lbl_tot_23 = "TOTAL POR DISTRITO" if es_nacional else "TOTAL POR MAGISTRADO"
+                    fila_tot_23 = {
+                        "N°": "",
+                        col_23_pdf: f"{lbl_tot_23} ({sub_titulo_sec})",
+                        "Prescritos (<=0d)": int(df_23_ord["Prescritos (<=0d)"].sum()),
+                        "Crítico (1-15d)": int(df_23_ord["Crítico (1-15d)"].sum()),
+                        "Alto (16-30d)": int(df_23_ord["Alto (16-30d)"].sum()),
+                        "Moderado (31-60d)": int(df_23_ord["Moderado (31-60d)"].sum()),
+                        "Preventivo (61-90d)": int(df_23_ord["Preventivo (61-90d)"].sum()),
+                        "Monitoreo (91-240d)": int(df_23_ord["Monitoreo (91-240d)"].sum()),
+                        "Total": int(df_23_ord["Total"].sum()),
+                        "% Part.": 100.0
+                    }
+                    t_2_3_mag_pdf = pd.concat([df_23_ord, pd.DataFrame([fila_tot_23])], ignore_index=True)
 
-                dibujar_tabla_ejecutiva(
-                    f"2.3. Riesgo de Prescripción por Magistrado ({sub_titulo_sec})",
-                    t_2_3_mag_pdf,
-                    max_filas=60
-                )
+                    tit_t23_pdf = (
+                        f"2.3. Riesgo de Prescripción por Distrito ({sub_titulo_sec})"
+                        if es_nacional
+                        else f"2.3. Riesgo de Prescripción por Magistrado ({sub_titulo_sec})"
+                    )
+                    dibujar_tabla_ejecutiva(
+                        tit_t23_pdf,
+                        t_2_3_mag_pdf,
+                        max_filas=60
+                    )
 
                 df_23_plot = df_23_ord.head(15).iloc[::-1]
                 if not df_23_plot.empty:
@@ -3721,11 +4504,16 @@ else:
                             color="#0F172A"
                         )
 
-                    etiq_23 = [str(r_23["Magistrado"])[:42] for _, r_23 in df_23_plot.iterrows()]
+                    etiq_23 = [str(r_23.get(col_23_pdf, ""))[:42] for _, r_23 in df_23_plot.iterrows()]
                     axpm.set_yticks(ypm)
                     axpm.set_yticklabels(etiq_23, fontsize=7.8, fontweight="bold", color="#1E293B")
+                    tit_g23_pdf = (
+                        f"Gráfico 2.3 — Riesgo de Prescripción por Distrito ({sub_titulo_sec})"
+                        if col_23_pdf == "Distrito"
+                        else f"Gráfico 2.3 — Riesgo de Prescripción por Magistrado ({sub_titulo_sec})"
+                    )
                     axpm.set_title(
-                        f"Gráfico 2.3 — Riesgo de Prescripción por Magistrado ({sub_titulo_sec})",
+                        tit_g23_pdf,
                         fontsize=10.0, fontweight="bold", color="#7F1D1D", pad=8
                     )
                     axpm.set_xlabel("Cantidad de Expedientes en Riesgo (<= 240 días)", fontsize=8.0, fontweight="bold", color="#334155")
@@ -3826,26 +4614,61 @@ else:
 
         if not t_3_3.empty:
             dibujar_tabla_ejecutiva(f"3.3. Producción por Unidad Orgánica / Funcional - {mes_act_lbl}", t_3_3, max_filas=60)
-
         if not t_3_4.empty:
-            t_3_4_pdf = t_3_4.copy()
-            if "N°" not in t_3_4_pdf.columns:
-                nums_mag = []
-                contador_mag = 1
-                for _, r_m in t_3_4_pdf.iterrows():
-                    if str(r_m["Magistrado"]).strip().upper().startswith("TOTAL"):
-                        nums_mag.append("")
-                    else:
-                        nums_mag.append(str(contador_mag))
-                        contador_mag += 1
-                t_3_4_pdf.insert(0, "N°", nums_mag)
+                t_3_4_pdf = t_3_4.copy()
+                col_34_pdf = (
+                    "Magistrado"
+                    if "Magistrado" in t_3_4_pdf.columns
+                    else ("Distrito" if "Distrito" in t_3_4_pdf.columns else t_3_4_pdf.columns[0])
+                )
+                if "N°" not in t_3_4_pdf.columns:
+                    nums_mag = []
+                    contador_mag = 1
+                    for _, r_m in t_3_4_pdf.iterrows():
+                        if str(r_m.get(col_34_pdf, "")).strip().upper().startswith("TOTAL"):
+                            nums_mag.append("")
+                        else:
+                            nums_mag.append(str(contador_mag))
+                            contador_mag += 1
+                    t_3_4_pdf.insert(0, "N°", nums_mag)
 
-            dibujar_tabla_ejecutiva(f"3.4. Ranking de Producción por Magistrado - {mes_act_lbl}", t_3_4_pdf, max_filas=60)
+                tit_34_pdf = (
+                    f"3.4. Ranking de Producción por Distrito - {mes_act_lbl}"
+                    if col_34_pdf == "Distrito"
+                    else f"3.4. Ranking de Producción por Magistrado - {mes_act_lbl}"
+                )
+                dibujar_tabla_ejecutiva(tit_34_pdf, t_3_4_pdf, max_filas=60)
 
-            df_mag_plot = t_3_4_pdf[~t_3_4_pdf["Magistrado"].str.upper().str.startswith("TOTAL")].head(15).iloc[::-1]
-            if not df_mag_plot.empty:
-                fig4, axm = plt.subplots(figsize=(15.0, 4.3), dpi=220)
-                fig4.patch.set_facecolor("white")
+                
+        if not t_3_4.empty:
+                t_3_4_pdf = t_3_4.copy()
+                col_34_pdf = (
+                    "Magistrado"
+                    if "Magistrado" in t_3_4_pdf.columns
+                    else ("Distrito" if "Distrito" in t_3_4_pdf.columns else t_3_4_pdf.columns[0])
+                )
+                if "N°" not in t_3_4_pdf.columns:
+                    nums_mag = []
+                    contador_mag = 1
+                    for _, r_m in t_3_4_pdf.iterrows():
+                        if str(r_m.get(col_34_pdf, "")).strip().upper().startswith("TOTAL"):
+                            nums_mag.append("")
+                        else:
+                            nums_mag.append(str(contador_mag))
+                            contador_mag += 1
+                    t_3_4_pdf.insert(0, "N°", nums_mag)
+
+                tit_34_pdf = (
+                    f"3.4. Ranking de Producción por Distrito - {mes_act_lbl}"
+                    if col_34_pdf == "Distrito"
+                    else f"3.4. Ranking de Producción por Magistrado - {mes_act_lbl}"
+                )
+                dibujar_tabla_ejecutiva(tit_34_pdf, t_3_4_pdf, max_filas=60)
+
+                df_mag_plot = t_3_4_pdf[~t_3_4_pdf[col_34_pdf].astype(str).str.upper().str.startswith("TOTAL")].head(15).iloc[::-1]
+                if not df_mag_plot.empty:
+                    fig4, axm = plt.subplots(figsize=(15.0, 4.3), dpi=220)
+                    fig4.patch.set_facecolor("white")
 
                 ym = np.arange(len(df_mag_plot))
                 axm.barh(ym, df_mag_plot["Resoluciones"], height=0.62, label="Resoluciones", color="#1E3A8A", edgecolor="#0F172A", linewidth=0.4)
@@ -3868,13 +4691,13 @@ else:
                         color="#0F172A"
                     )
 
-                prom_mag = float(t_3_4_pdf[~t_3_4_pdf["Magistrado"].str.upper().str.startswith("TOTAL")]["Total"].mean())
-                axm.axvline(prom_mag, color="#DC2626", linestyle="--", linewidth=1.4, label=f"Promedio: {prom_mag:.1f} exp./mag.")
+                prom_mag = float(t_3_4_pdf[~t_3_4_pdf[col_34_pdf].astype(str).str.upper().str.startswith("TOTAL")]["Total"].mean())
+                axm.axvline(prom_mag, color="#DC2626", linestyle="--", linewidth=1.4, label=f"Promedio: {prom_mag:.1f} exp./{'dist.' if col_34_pdf == 'Distrito' else 'mag.'}")
 
-                etiq_mag = [str(r_m["Magistrado"])[:42] for _, r_m in df_mag_plot.iterrows()]
+                etiq_mag = [str(r_m.get(col_34_pdf, ""))[:42] for _, r_m in df_mag_plot.iterrows()]
                 axm.set_yticks(ym)
                 axm.set_yticklabels(etiq_mag, fontsize=7.8, fontweight="bold", color="#1E293B")
-                axm.set_title(f"Gráfico 3.3 — Impacto de Producción por Magistrado ({mes_act_lbl})", fontsize=10.0, fontweight="bold", color="#7F1D1D", pad=8)
+                axm.set_title(f"Gráfico 3.3 – Impacto de Producción por {'Distrito' if col_34_pdf == 'Distrito' else 'Magistrado'} ({mes_act_lbl})", fontsize=10.0, fontweight="bold", color="#7F1D1D", pad=8)
                 axm.set_xlabel("Cantidad de Expedientes Resueltos / Informados", fontsize=8.0, fontweight="bold", color="#334155")
                 axm.grid(axis="x", linestyle="--", alpha=0.35)
                 axm.spines["top"].set_visible(False)

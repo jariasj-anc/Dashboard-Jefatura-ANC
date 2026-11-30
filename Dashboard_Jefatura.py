@@ -435,7 +435,16 @@ def estandarizar_tablas(df_c_raw, df_p_raw, df_pr_raw):
     )
     df_c["Antiguedad_Dias"] = (fecha_corte_carga - df_c["Fecha_Creacion_Dt"]).dt.days
     df_c["Antiguedad_Anios"] = (df_c["Antiguedad_Dias"] / 365.25).round(2)
-
+    if "Fecha Envio/Recep. Despacho" in df_c.columns:
+        df_c["Fecha_Recep_Desp_Dt"] = pd.to_datetime(
+            df_c["Fecha Envio/Recep. Despacho"], errors="coerce", dayfirst=True
+        ).dt.normalize()
+        df_c["Permanencia_Despacho_Dias"] = (
+            fecha_corte_carga - df_c["Fecha_Recep_Desp_Dt"]
+        ).dt.days
+    else:
+        df_c["Fecha_Recep_Desp_Dt"] = pd.NaT
+        df_c["Permanencia_Despacho_Dias"] = np.nan
     for col_f in ["Fecha creación. Exp.", "Fecha Envio/Recep. Despacho"]:
         if col_f in df_c.columns:
             f_dt = pd.to_datetime(df_c[col_f], errors="coerce", dayfirst=True)
@@ -1437,17 +1446,91 @@ def render_kpis_carga(df_vista, df_no_inv_vista):
     conteo_etapas = df_vista["Etapa_Cat"].value_counts()
     et_dom_nom = conteo_etapas.index[0] if not conteo_etapas.empty else "Sin datos"
     et_dom_cnt = int(conteo_etapas.iloc[0]) if not conteo_etapas.empty else 0
-    et_dom_pct = (et_dom_cnt / max(1, len(df_vista)) * 100)
+    et_dom_pct = (et_dom_cnt / max(1, len(df_vista))) * 100
 
-    df_ant_val = df_vista[df_vista["Antiguedad_Dias"].notna() & (df_vista["Antiguedad_Dias"] >= 0)]
-    rezago_cnt = int((df_ant_val["Antiguedad_Dias"] > 365).sum())
-    rezago_pct = (rezago_cnt / max(1, len(df_ant_val)) * 100)
+    if "Permanencia_Despacho_Dias" in df_vista.columns:
+        df_perm_val = df_vista[
+            df_vista["Permanencia_Despacho_Dias"].notna()
+            & (df_vista["Permanencia_Despacho_Dias"] >= 0)
+        ]
+    else:
+        df_perm_val = df_vista.iloc[0:0]
+
+    if not df_perm_val.empty:
+        fila_perm = df_perm_val.loc[df_perm_val["Permanencia_Despacho_Dias"].idxmax()]
+        perm_dias = int(fila_perm["Permanencia_Despacho_Dias"])
+        perm_distrito = str(fila_perm.get("Distrito Actual", fila_perm.get("Distrito_Norm", "-"))).strip() or "-"
+        perm_etapa = str(fila_perm.get("Etapa", fila_perm.get("Etapa_Cat", "-"))).strip() or "-"
+
+        partes_exp = [
+            str(fila_perm.get(col, "")).strip()
+            for col in ("Número", "Año", "Tipo", "Distrito Judicial")
+            if str(fila_perm.get(col, "")).strip() not in ("", "-", "None", "nan", "NaN")
+        ]
+        perm_exp = "-".join(partes_exp) if partes_exp else "-"
+
+        perm_unidad = str(fila_perm.get("Despacho o Unidad", fila_perm.get("Despacho_Norm", "-"))).strip() or "-"
+
+        perm_magistrado = str(
+            fila_perm.get("Magistrado", fila_perm.get("Encargado Actual", fila_perm.get("Encargado actual", "-")))
+        ).strip() or "-"
+    else:
+        perm_dias = 0
+        perm_distrito = "-"
+        perm_etapa = "-"
+        perm_exp = "-"
+        perm_unidad = "-"
+        perm_magistrado = "-"
+
+    distrito_html = (
+        f'<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="{perm_distrito}"><span style="color:#8fa8bd;">Distrito:</span> <strong>{perm_distrito}</strong></div>'
+        if es_nacional
+        else ""
+    )
+
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMarkdownContainer"] .kpi-perm-card) {
+            align-items: stretch;
+        }
+        div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMarkdownContainer"] .kpi-perm-card) > div[data-testid="stColumn"] > div {
+            height: 100%;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("ETAPA CON MAYOR CARGA", et_dom_nom, f"{et_dom_cnt:,} exp. ({et_dom_pct:.1f}% de la carga)")
-    k2.metric("ANTIGÜEDAD > 1 AÑO (REZAGO)", f"{rezago_cnt:,} exp.", f"{rezago_pct:.1f}% supera los 365 días")
+    with k2:
+        html_k2 = (
+            '<div class="kpi-perm-card" style="background-color:#0f2233; border:1px solid #2b4c65; border-radius:10px; padding:12px 16px; color:#ffffff; height:100%; box-sizing:border-box; display:flex; flex-direction:column; justify-content:space-between;">'
+            '<div>'
+            '<div style="font-size:11px; font-weight:700; letter-spacing:0.4px; color:#8fa8bd; text-transform:uppercase; line-height:1.2;">MAYOR PERMANENCIA EN DESPACHO (DÍAS)</div>'
+            '<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin:8px 0 10px 0;">'
+            f'<div style="font-size:28px; font-weight:800; color:#ffffff; line-height:1.1; white-space:nowrap;">{perm_dias:,} días</div>'
+            f'<span style="background-color:rgba(250, 204, 21, 0.14); border:1px solid rgba(250, 204, 21, 0.45); color:#facc15; font-size:11px; font-weight:700; padding:3px 8px; border-radius:6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:52%;" title="{perm_etapa}">{perm_etapa}</span>'
+            '</div>'
+            '</div>'
+            '<div style="font-size:12px; line-height:1.45; color:#dce7f0;">'
+            f'<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="{perm_exp}"><span style="color:#8fa8bd;">Exp.:</span> <strong>{perm_exp}</strong></div>'
+            f'{distrito_html}'
+            f'<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="{perm_unidad}"><span style="color:#8fa8bd;">Unidad:</span> <strong style="font-size:10.5px;">{perm_unidad}</strong></div>'
+            f'<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="{perm_magistrado}"><span style="color:#8fa8bd;">Magistrado:</span> <strong>{perm_magistrado}</strong></div>'
+            '</div>'
+            '</div>'
+        )
+        st.markdown(html_k2, unsafe_allow_html=True)
     with k3:
-        st.button(f"SIN INVENTARIAR\n**{len(df_no_inv_vista):,} exp.**\n*{sub_ni}*", key="kpi_btn_no_inv", on_click=alternar_kpi, args=("NO_INVENTARIADO",), use_container_width=True)
+        st.button(
+            f"SIN INVENTARIAR\n**{len(df_no_inv_vista):,}**\n*{sub_ni}*",
+            key="kpi_btn_no_inv",
+            on_click=alternar_kpi,
+            args=("NO_INVENTARIADO",),
+            use_container_width=True,
+        )
     with k4:
         render_tarjeta_mas_antiguo(df_vista, es_nacional, "EXP. MÁS ANTIGUO")
     st.markdown("<div style='margin-bottom: 10px;'></div>", unsafe_allow_html=True)

@@ -774,7 +774,10 @@ def render_tarjeta_mas_antiguo(df_origen, es_nac, titulo_card="EXP. MÁS ANTIGUO
         f'</div></div>',
         unsafe_allow_html=True
     )
-
+def obtener_etiqueta_archivo(es_nac: bool, dist_nombre: str) -> str:
+    if es_nac:
+        return "TODOS"
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(dist_nombre).strip()).strip("_") or "SEDE"
 # ==============================================================================
 # 7. FILTRO LATERAL POR SEDE Y CABECERA INSTITUCIONAL
 # ==============================================================================
@@ -2348,6 +2351,214 @@ else:
                     hoverlabel=dict(bgcolor="#0f172a", bordercolor="#818cf8", font_size=12, font_color="#f8fafc")
                 )
                 st.plotly_chart(fig_1_4_m, use_container_width=True)
+                
+            # ======================================================================
+        # BLOQUE 1.6: TOP 10 DE CONTROL (OBSERVACIONES UIA 1, 2 Y 3)
+        # ======================================================================
+        st.markdown("---")
+        st.subheader(f"1.6. Alertas de Gestión — Top 10 por Permanencia en el Despacho y Antigüedad ({sub_titulo_sec})")
+
+        df_top_base = df_act.copy()
+
+        def _armar_nro_expediente(row):
+            num_e = str(row.get("Número", "")).strip()
+            anio_e = str(row.get("Año", "")).strip()
+            tipo_e = str(row.get("Tipo", "")).strip()
+            dist_j = str(row.get("Distrito Judicial", "")).strip()
+
+            partes_izq = [p for p in (num_e, anio_e) if p not in ("", "-", "None", "nan", "NaN")]
+            base_num = "-".join(partes_izq) if partes_izq else "-"
+
+            extras = [p for p in (tipo_e, dist_j) if p not in ("", "-", "None", "nan", "NaN")]
+            if extras:
+                return f"{base_num} / {' / '.join(extras)}"
+            return base_num
+
+        if not df_top_base.empty:
+            df_top_base = df_top_base.copy()
+            df_top_base["N° Expediente"] = df_top_base.apply(_armar_nro_expediente, axis=1)
+            df_top_base["Magistrado_Clean"] = (
+                df_top_base["Magistrado"]
+                .fillna("<SIN MAGISTRADO>")
+                .astype(str)
+                .str.strip()
+                .replace({"": "<SIN MAGISTRADO>", "-": "<SIN MAGISTRADO>", "None": "<SIN MAGISTRADO>", "nan": "<SIN MAGISTRADO>"})
+            )
+            df_top_base["Unidad_Clean"] = (
+                df_top_base["Despacho o Unidad"]
+                .fillna("-")
+                .astype(str)
+                .str.strip()
+                .replace({"": "-", "None": "-", "nan": "-"})
+            )
+            df_top_base["Estado_Clean"] = df_top_base["Estado_Grupo"].fillna("-").astype(str).str.strip()
+            df_top_base["Etapa_Clean"] = df_top_base["Etapa_Cat"].fillna("-").astype(str).str.strip()
+
+            # ------------------------------------------------------------------
+        # 1.6.1: TOP 10 MÁS ANTIGUOS EN TRÁMITE Y ETAPA DE CALIFICACIÓN
+        # ------------------------------------------------------------------
+            st.markdown("**1.6.1. Top 10 de expedientes más antiguos en estado de Trámite y etapa de Calificación**")
+            df_obs1 = df_top_base[
+                (df_top_base["Estado_Clean"] == "Trámite") &
+                (df_top_base["Etapa_Clean"] == "Calificación")
+            ].copy()
+
+            col_f_obs1, _ = st.columns([1.4, 2.6])
+            with col_f_obs1:
+                mags_obs1 = ["Todos"] + sorted([m for m in df_obs1["Magistrado_Clean"].unique() if m != "<SIN MAGISTRADO>"])
+                if "<SIN MAGISTRADO>" in df_obs1["Magistrado_Clean"].unique():
+                    mags_obs1.append("<SIN MAGISTRADO>")
+                sel_mag_obs1 = st.selectbox("Filtrar Magistrado (Top 10 Calificación - Trámite):", mags_obs1, key="obs1_mag")
+
+            if sel_mag_obs1 != "Todos":
+                df_obs1 = df_obs1[df_obs1["Magistrado_Clean"] == sel_mag_obs1]
+
+            if not df_obs1.empty:
+                df_obs1["Dias_Antig_Num"] = pd.to_numeric(df_obs1["Antiguedad_Dias"], errors="coerce").fillna(0).astype(int)
+                df_obs1 = df_obs1.sort_values(
+                    by=["Dias_Antig_Num", "Fecha_Creacion_Dt", "N° Expediente"],
+                    ascending=[False, True, True],
+                    na_position="last"
+                ).head(10).reset_index(drop=True)
+
+                tabla_obs1 = pd.DataFrame({
+                    "N°": [str(i) for i in range(1, len(df_obs1) + 1)],
+                    "N° Expediente": df_obs1["N° Expediente"],
+                    "Etapa": df_obs1["Etapa_Clean"],
+                    "Estado": df_obs1["Estado_Clean"],
+                    "Fecha Creación": df_obs1["Fecha creación. Exp."],
+                    "Días Antig.": df_obs1["Dias_Antig_Num"],
+                    "Unidad / Despacho": df_obs1["Unidad_Clean"],
+                    "Magistrado": df_obs1["Magistrado_Clean"],
+                })
+                if es_nacional:
+                    tabla_obs1.insert(1, "Distrito", df_obs1["Distrito_Norm"])
+                mostrar_tabla_centrada(tabla_obs1)
+                tag_arch = obtener_etiqueta_archivo(es_nacional, dist_sel)
+                _, col_btn_161 = st.columns([2.8, 1.2])
+                with col_btn_161:
+                    st.download_button(
+                        label="📥 Descargar en Excel",
+                        data=exportar_detalle_excel(tabla_obs1),
+                        file_name=f"Cuadro_1_6_1_Top10_Calificacion_Tramite_{tag_arch}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="dl_excel_161",
+                        use_container_width=True,
+                    )
+                
+            else:
+                st.info("No hay expedientes en estado de Trámite y etapa de Calificación para el filtro seleccionado.")
+
+            # 1.6.2: TOP 10 MAYOR TIEMPO DE PERMANENCIA EN DESPACHO
+            st.markdown("**1.6.2. Top 10 de expedientes con mayor tiempo de permanencia en despacho**")
+            df_obs2 = df_top_base[
+            df_top_base["Permanencia_Despacho_Dias"].notna() &
+            (pd.to_numeric(df_top_base["Permanencia_Despacho_Dias"], errors="coerce") >= 0)
+            ].copy()
+
+            col_f_obs2, _ = st.columns([1.4, 2.6])
+            with col_f_obs2:
+                mags_obs2 = ["Todos"] + sorted([m for m in df_obs2["Magistrado_Clean"].unique() if m != "<SIN MAGISTRADO>"])
+                if "<SIN MAGISTRADO>" in df_obs2["Magistrado_Clean"].unique():
+                    mags_obs2.append("<SIN MAGISTRADO>")
+                sel_mag_obs2 = st.selectbox("Filtrar Magistrado (Top 10 Permanencia Despacho):", mags_obs2, key="obs2_mag")
+
+            if sel_mag_obs2 != "Todos":
+                df_obs2 = df_obs2[df_obs2["Magistrado_Clean"] == sel_mag_obs2]
+
+            if not df_obs2.empty:
+                df_obs2["Perm_Dias_Num"] = pd.to_numeric(df_obs2["Permanencia_Despacho_Dias"], errors="coerce").fillna(0).astype(int)
+                df_obs2 = df_obs2.sort_values(
+                    by=["Perm_Dias_Num", "Fecha_Recep_Desp_Dt", "N° Expediente"],
+                    ascending=[False, True, True],
+                    na_position="last"
+                ).head(10).reset_index(drop=True)
+
+                tabla_obs2 = pd.DataFrame({
+                    "N°": [str(i) for i in range(1, len(df_obs2) + 1)],
+                    "N° Expediente": df_obs2["N° Expediente"],
+                    "Etapa": df_obs2["Etapa_Clean"],
+                    "Estado": df_obs2["Estado_Clean"],
+                    "Fecha Recep. Desp.": df_obs2["Fecha Envio/Recep. Despacho"],
+                    "Días Permanencia": df_obs2["Perm_Dias_Num"],
+                    "Unidad / Despacho": df_obs2["Unidad_Clean"],
+                    "Magistrado": df_obs2["Magistrado_Clean"],
+                })
+                if es_nacional:
+                    tabla_obs2.insert(1, "Distrito", df_obs2["Distrito_Norm"])
+                mostrar_tabla_centrada(tabla_obs2)
+                tag_arch = obtener_etiqueta_archivo(es_nacional, dist_sel)
+                _, col_btn_162 = st.columns([2.8, 1.2])
+                with col_btn_162:
+                    st.download_button(
+                        label="📥 Descargar en Excel",
+                        data=exportar_detalle_excel(tabla_obs2),
+                        file_name=f"Cuadro_1_6_2_Top10_Permanencia_Despacho_{tag_arch}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="dl_excel_162",
+                        use_container_width=True,
+                    )
+            else:
+                st.info("No se encontraron fechas válidas de envío/recepción en despacho para calcular permanencia.")
+
+            # ------------------------------------------------------------------
+        # 1.6.3: TOP 10 EN TRÁMITE MÁS ANTIGUOS POR MAGISTRADO
+        # ------------------------------------------------------------------
+        st.markdown("**1.6.3. Top 10 de expedientes en trámite más antiguos por magistrado**")
+        df_obs3 = df_top_base[df_top_base["Estado_Clean"] == "Trámite"].copy()
+
+        col_f_obs3, _ = st.columns([1.4, 2.6])
+        with col_f_obs3:
+            mags_obs3 = ["Todos"] + sorted([m for m in df_obs3["Magistrado_Clean"].unique() if m != "<SIN MAGISTRADO>"])
+            if "<SIN MAGISTRADO>" in df_obs3["Magistrado_Clean"].unique():
+                mags_obs3.append("<SIN MAGISTRADO>")
+            sel_mag_obs3 = st.selectbox(
+                "Filtrar Magistrado (Top 10 Trámite más antiguos):",
+                mags_obs3,
+                index=0,
+                key="obs3_mag"
+            )
+
+        if sel_mag_obs3 and sel_mag_obs3 != "Todos":
+            df_obs3_m = df_obs3[df_obs3["Magistrado_Clean"] == sel_mag_obs3].copy()
+        else:
+            df_obs3_m = df_obs3.copy()
+
+        if not df_obs3_m.empty:
+            df_obs3_m["Dias_Antig_Num"] = pd.to_numeric(df_obs3_m["Antiguedad_Dias"], errors="coerce").fillna(0).astype(int)
+            df_obs3_m = df_obs3_m.sort_values(
+                by=["Dias_Antig_Num", "Fecha_Creacion_Dt", "N° Expediente"],
+                ascending=[False, True, True],
+                na_position="last"
+            ).head(10).reset_index(drop=True)
+
+            tabla_obs3 = pd.DataFrame({
+                "N°": [str(i) for i in range(1, len(df_obs3_m) + 1)],
+                "N° Expediente": df_obs3_m["N° Expediente"],
+                "Etapa": df_obs3_m["Etapa_Clean"],
+                "Estado": df_obs3_m["Estado_Clean"],
+                "Fecha Creación": df_obs3_m["Fecha creación. Exp."],
+                "Días Antig.": df_obs3_m["Dias_Antig_Num"],
+                "Unidad / Despacho": df_obs3_m["Unidad_Clean"],
+                "Magistrado": df_obs3_m["Magistrado_Clean"],
+            })
+            if es_nacional:
+                tabla_obs3.insert(1, "Distrito", df_obs3_m["Distrito_Norm"])
+            mostrar_tabla_centrada(tabla_obs3)
+            tag_arch = obtener_etiqueta_archivo(es_nacional, dist_sel)
+            _, col_btn_163 = st.columns([2.8, 1.2])
+            with col_btn_163:
+                st.download_button(
+                    label="📥 Descargar en Excel",
+                    data=exportar_detalle_excel(tabla_obs3),
+                    file_name=f"Cuadro_1_6_3_Top10_Tramite_Mas_Antiguos_{tag_arch}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="dl_excel_163",
+                    use_container_width=True,
+                )
+                
+        else:
+            st.info("No hay expedientes en trámite para el filtro seleccionado.")    
     # --------------------------------------------------------------------------
     # PESTAÑA 2: RIESGO DE PRESCRIPCIÓN (CADA CUADRO CON SU GRÁFICO ASOCIADO)
     # --------------------------------------------------------------------------

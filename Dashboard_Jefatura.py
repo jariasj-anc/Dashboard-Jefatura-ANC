@@ -612,14 +612,118 @@ def limpiar_latin1(txt):
     )
     return s.encode("latin-1", "replace").decode("latin-1").strip()
 
-def exportar_detalle_excel(df_exp: pd.DataFrame) -> bytes:
+def _preparar_df_para_excel(df_in: pd.DataFrame) -> pd.DataFrame:
+    if df_in is None or df_in.empty:
+        return pd.DataFrame(columns=["Sin registros"])
+    cols_visibles = [c for c in df_in.columns if not str(c).startswith("_")]
+    df_out = df_in[cols_visibles].copy()
+    for col in df_out.columns:
+        if df_out[col].dtype == object:
+            df_out[col] = df_out[col].astype(str).str.replace(r"^\s*•\s*", "• ", regex=True)
+    return df_out
+
+
+def exportar_detalle_excel(df_exp: pd.DataFrame, nombre_hoja: str = "Detalle_Expedientes") -> bytes:
     buffer = io.BytesIO()
+    hoja_segura = re.sub(r"[\\/*?:\[\]]", "_", str(nombre_hoja))[:31] or "Detalle"
+    df_limpio = _preparar_df_para_excel(df_exp)
+
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        df_exp.to_excel(writer, index=False, sheet_name="Detalle_Expedientes")
-        ws = writer.sheets["Detalle_Expedientes"]
+        df_limpio.to_excel(writer, index=False, sheet_name=hoja_segura)
+        ws = writer.sheets[hoja_segura]
+        ws.freeze_panes = "A2"
         for col in ws.columns:
             max_len = max(len(str(cell.value or "")) for cell in col) + 3
-            ws.column_dimensions[col[0].column_letter].width = min(max_len, 45)
+            ws.column_dimensions[col[0].column_letter].width = min(max(max_len, 12), 48)
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
+def exportar_anexo_excel(
+    cuadros_por_hoja: dict,
+    subtitulo_global: str = ""
+) -> bytes:
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    buffer = io.BytesIO()
+    fill_titulo = PatternFill(start_color="155E8A", end_color="155E8A", fill_type="solid")
+    fill_header = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    font_titulo = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+    font_sub = Font(name="Calibri", size=10, italic=True, color="334155")
+    font_header = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        hojas_usadas = set()
+        for nombre_hoja, item in cuadros_por_hoja.items():
+            if isinstance(item, tuple):
+                df_cuadro, titulo_cuadro = item[0], (item[1] if len(item) > 1 else nombre_hoja)
+            else:
+                df_cuadro, titulo_cuadro = item, nombre_hoja.replace("_", " ")
+
+            if df_cuadro is None or df_cuadro.empty:
+                continue
+
+            base_name = re.sub(r"[\\/*?:\[\]]", "_", str(nombre_hoja))[:31] or "Hoja"
+            hoja_final = base_name
+            idx_dup = 1
+            while hoja_final in hojas_usadas:
+                sufijo = f"_{idx_dup}"
+                hoja_final = f"{base_name[:31 - len(sufijo)]}{sufijo}"
+                idx_dup += 1
+            hojas_usadas.add(hoja_final)
+
+            df_limpio = _preparar_df_para_excel(df_cuadro)
+            fila_inicio_tabla = 4 if subtitulo_global else 3
+            df_limpio.to_excel(
+                writer,
+                index=False,
+                sheet_name=hoja_final,
+                startrow=fila_inicio_tabla
+            )
+            ws = writer.sheets[hoja_final]
+
+            # Fila 1: Título del cuadro
+            ws["A1"] = str(titulo_cuadro)
+            ws["A1"].font = font_titulo
+            ws["A1"].fill = fill_titulo
+            ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+            ws.row_dimensions[1].height = 24
+            if len(df_limpio.columns) > 1:
+                ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(df_limpio.columns))
+                for col_idx in range(1, len(df_limpio.columns) + 1):
+                    ws.cell(row=1, column=col_idx).fill = fill_titulo
+
+            # Fila 2 (opcional): Subtítulo / ámbito o corte
+            if subtitulo_global:
+                ws["A2"] = str(subtitulo_global)
+                ws["A2"].font = font_sub
+                ws["A2"].alignment = Alignment(horizontal="left", vertical="center")
+                ws.row_dimensions[2].height = 18
+
+            # Estilo fila de encabezados de la tabla
+            fila_header = fila_inicio_tabla + 1
+            ws.row_dimensions[fila_header].height = 22
+            for cell in ws[fila_header]:
+                cell.font = font_header
+                cell.fill = fill_header
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+            ws.freeze_panes = f"A{fila_header + 1}"
+
+            from openpyxl.utils import get_column_letter
+
+            for col_idx in range(1, ws.max_column + 1):
+                col_letter = get_column_letter(col_idx)
+                # Evitar que la celda fusionada A1 infle desproporcionadamente una sola columna
+                valores = [
+                    str(ws.cell(row=r_idx, column=col_idx).value or "")
+                    for r_idx in range(1, ws.max_row + 1)
+                    if not (r_idx == 1 and len(df_limpio.columns) > 1)
+                ]
+                max_len = max([len(v) for v in valores] + [10]) + 3
+                ws.column_dimensions[col_letter].width = min(max(max_len, 12), 48)
+
+    buffer.seek(0)
     return buffer.getvalue()
 
 def exportar_detalle_pdf(df_exp: pd.DataFrame, titulo: str = "Detalle de Expedientes") -> bytes:
@@ -1231,7 +1335,29 @@ if "DETALLE DEL TIPO DE PRONUNCIAMIENTO" in df_pr_mes_act.columns:
         t_3_2 = pd.concat([t_3_2, pd.DataFrame([{"Tipo de Pronunciamiento / Sanción": f"TOTAL {mes_act_lbl.upper()} ({dist_sel})", "Total": int(tot_32_s), "% Part.": 100.0 if tot_32_s else 0.0}])], ignore_index=True)
 
 t_3_3 = generar_cuadro_produccion_mes_actual(df_pr_mes_act, "Unidad_Prod_Todos" if es_nacional else "Unidad_Prod", "Unidad Orgánica / Funcional", f"TOTAL {mes_act_lbl.upper()} ({'TODOS' if es_nacional else dist_sel})")
-t_3_4 = generar_cuadro_produccion_mes_actual(df_pr_mes_act, "Magistrado_Prod", "Magistrado", f"TOTAL {mes_act_lbl.upper()} ({'TODOS' if es_nacional else dist_sel})")
+if es_nacional and not df_pr_mes_act.empty:
+    df_pr_34_base = df_pr_mes_act.copy()
+    if "Distrito_Norm" in df_pr_34_base.columns:
+        df_pr_34_base["Distrito_34"] = np.where(
+            df_pr_34_base["Distrito_Norm"] == "A.N.C. SEDE CENTRAL",
+            "A.N.C. SEDE CENTRAL",
+            df_pr_34_base["Distrito_Norm"].fillna("NO ESPECIFICADO").astype(str).str.strip().str.title(),
+        )
+    else:
+        df_pr_34_base["Distrito_34"] = "NO ESPECIFICADO"
+    t_3_4 = generar_cuadro_produccion_mes_actual(
+        df_pr_34_base,
+        "Distrito_34",
+        "Distrito Actual",
+        f"TOTAL {mes_act_lbl.upper()} (TODOS)",
+    )
+else:
+    t_3_4 = generar_cuadro_produccion_mes_actual(
+        df_pr_mes_act,
+        "Magistrado_Prod",
+        "Magistrado",
+        f"TOTAL {mes_act_lbl.upper()} ({'TODOS' if es_nacional else dist_sel})",
+    )
 
 # ==============================================================================
 # 9. CONTROL DE NAVEGACIÓN Y PANTALLAS DE DETALLE POR KPI
@@ -4015,26 +4141,89 @@ else:
         t_1_2_unidad, _ = construir_df_dimension_anio(df_act_sede, "Despacho o Unidad", "Unidad Orgánica", es_magistrado=False)
         t_1_2_magistrado, _ = construir_df_dimension_anio(df_act_sede, "Magistrado", "Magistrado de Control", es_magistrado=True)
         df_act = df_act_sede
+    t_2_1_excel = t_2_1_presc
 
-    buffer_anexo = io.BytesIO()
-    with pd.ExcelWriter(buffer_anexo, engine="openpyxl") as writer:
-        t_1_1_anio.to_excel(writer, sheet_name="1_0_Carga_Por_Anio", index=False)
-        t_1_2_etapas.to_excel(writer, sheet_name="1_1_Carga_Etapas", index=False)
-        t_1_3_cal_mes.to_excel(writer, sheet_name="1_2_Calif_Mes_Anio", index=False)
-        t_1_2_unidad.to_excel(writer, sheet_name="1_3_Carga_Unidad", index=False)
-        t_1_2_magistrado.to_excel(writer, sheet_name="1_4_Carga_Magistrado", index=False)
-        t_2_1_presc.to_excel(writer, sheet_name="2_1_Riesgo_Presc", index=False)
-        t_2_2_et.to_excel(writer, sheet_name="2_2_Presc_Etapas", index=False)
-        if not t_3_1.empty:
-            t_3_1.to_excel(writer, sheet_name="3_1_Produccion_Mensual", index=False)
-        if not t_3_2.empty:
-            t_3_2.to_excel(writer, sheet_name="3_2_Prod_Pronunciamiento", index=False)
-        if not t_3_3.empty:
-            t_3_3.to_excel(writer, sheet_name="3_3_Prod_Unidad", index=False)
-        if not t_3_4.empty:
-            t_3_4.to_excel(writer, sheet_name="3_4_Prod_Magistrado", index=False)
+    if es_nacional and "df_p_act" in locals() and isinstance(df_p_act, pd.DataFrame) and not df_p_act.empty:
+        df_21_all = df_p_act.copy()
+        if "Distrito_Norm" in df_21_all.columns:
+            df_21_all["Distrito_Grp"] = np.where(
+                df_21_all["Distrito_Norm"] == "A.N.C. SEDE CENTRAL",
+                "A.N.C. SEDE CENTRAL",
+                df_21_all["Distrito_Norm"].fillna("SIN DISTRITO").astype(str).str.strip().str.title(),
+            )
+        elif "Distrito Actual" in df_21_all.columns:
+            df_21_all["Distrito_Grp"] = df_21_all["Distrito Actual"].fillna("SIN DISTRITO").astype(str).str.strip()
+        else:
+            df_21_all["Distrito_Grp"] = "SIN DISTRITO"
+
+        ct_21_all = pd.crosstab(df_21_all["Distrito_Grp"], df_21_all["Rango_Presc"]).reindex(
+            columns=ORDEN_RANGOS_PRESC, fill_value=0
+        )
+
+        tabla_21_todos = pd.DataFrame(index=ct_21_all.index)
+        tabla_21_todos["Prescritos (<=0d)"] = ct_21_all["Prescritos (<= 0 días)"]
+        tabla_21_todos["Crítico (1-15d)"] = ct_21_all["Crítico: De 1 a 15 días"]
+        tabla_21_todos["Alto (16-30d)"] = ct_21_all["Alto: De 16 a 30 días"]
+        tabla_21_todos["Moderado (31-60d)"] = ct_21_all["Moderado: De 31 a 60 días"]
+        tabla_21_todos["Preventivo (61-90d)"] = ct_21_all["Preventivo: De 61 a 90 días"]
+        tabla_21_todos["Monitoreo (91-240d)"] = ct_21_all["Monitoreo: De 91 a 240 días"]
+        tabla_21_todos["Total"] = tabla_21_todos.sum(axis=1)
+
+        tabla_21_todos = tabla_21_todos.sort_values(
+            by=["Total", "Prescritos (<=0d)", "Crítico (1-15d)"],
+            ascending=[False, False, False],
+        )
+
+        tot_21_all = int(tabla_21_todos["Total"].sum())
+        tabla_21_todos["% Part."] = (tabla_21_todos["Total"] / tot_21_all * 100).round(2) if tot_21_all > 0 else 0.0
+        tabla_21_todos = tabla_21_todos.reset_index().rename(columns={"Distrito_Grp": "Distrito Actual"})
+        tabla_21_todos.insert(0, "N°", [str(i) for i in range(1, len(tabla_21_todos) + 1)])
+
+        fila_tot_21_all = {
+            "N°": "",
+            "Distrito Actual": "TOTAL PRESCRIPCIONES (TODOS LOS DISTRITOS)",
+            **{c: int(tabla_21_todos[c].sum()) for c in tabla_21_todos.columns if c not in ("N°", "Distrito Actual", "% Part.")},
+            "% Part.": 100.0 if tot_21_all > 0 else 0.0,
+        }
+        t_2_1_excel = pd.concat([tabla_21_todos, pd.DataFrame([fila_tot_21_all])], ignore_index=True)
+    hojas_excel_anexo = {
+        "1_0_Carga_Por_Anio": (t_1_1_anio, "1.1 Carga Procesal por Año de Creación y Estado"),
+        "1_1_Carga_Etapas": (t_1_2_etapas, "1.2 Carga Procesal por Etapa y Sub-etapa Procesal"),
+        "1_2_Calif_Mes_Anio": (t_1_3_cal_mes, "1.3 Expedientes en Calificación por Mes y Año de Creación"),
+        "1_3_Carga_Unidad": (t_1_2_unidad, "1.4 Carga Procesal por Unidad Orgánica"),
+        (
+            "1_4_Carga_Distrito" if es_nacional else "1_4_Carga_Magistrado"
+        ): (
+            t_1_2_magistrado,
+            "1.5 Carga Procesal por Distrito"
+            if es_nacional
+            else "1.5 Carga Procesal por Magistrado de Control",
+        ),
+        "2_1_Riesgo_Presc": (
+            t_2_1_excel,
+            "2.1 Riesgo de Prescripción por Distrito Actual (Consolidado Nacional)"
+            if es_nacional
+            else "2.1 Expedientes Prescritos y por Prescribir según Rango de Riesgo",
+        ),
+        "2_2_Presc_Etapas": (t_2_2_et, "2.2 Riesgo de Prescripción por Etapa Procesal"),
+    }
+    if "t_3_1" in locals() and isinstance(t_3_1, pd.DataFrame) and not t_3_1.empty:
+        hojas_excel_anexo["3_1_Produccion_Mensual"] = (t_3_1, "3.1 Producción Resolutiva y de Informes por Periodo")
+    if "t_3_2" in locals() and isinstance(t_3_2, pd.DataFrame) and not t_3_2.empty:
+        hojas_excel_anexo["3_2_Prod_Pronunciamiento"] = (t_3_2, "3.2 Producción según Tipo de Pronunciamiento / Sanción")
+    if "t_3_3" in locals() and isinstance(t_3_3, pd.DataFrame) and not t_3_3.empty:
+        hojas_excel_anexo["3_3_Prod_Unidad"] = (t_3_3, "3.3 Producción por Unidad Orgánica / Funcional")
+    if "t_3_4" in locals() and isinstance(t_3_4, pd.DataFrame) and not t_3_4.empty:
+        if es_nacional:
+            hojas_excel_anexo["3_4_Prod_Distrito"] = (t_3_4, "3.4 Producción por Distrito Actual")
+        else:
+            hojas_excel_anexo["3_4_Prod_Magistrado"] = (t_3_4, f"3.4 Producción por Magistrado ({dist_sel})")
+    if "t_3_5" in locals() and isinstance(t_3_5, pd.DataFrame) and not t_3_5.empty:
+        hojas_excel_anexo["3_5_Prod_Asistentes"] = (t_3_5, "3.5 Producción por Asistente / Especialista")
 
     nombre_file_limpio = "TODOS" if es_nacional else dist_sel.replace(" ", "_").replace(".", "")
+    subtitulo_excel = f"Ámbito: {'NACIONAL (ANC + ODANC)' if es_nacional else dist_sel}"
+    excel_anexo_bytes = exportar_anexo_excel(hojas_excel_anexo, subtitulo_global=subtitulo_excel)
 
     def construir_pdf_anexo():
         from fpdf import FPDF
@@ -5005,5 +5194,5 @@ else:
 
     with st.sidebar:
         st.subheader("📥 Exportar Informe Oficial")
-        st.download_button("📊 Descargar Informe en Excel", buffer_anexo.getvalue(), f"ANALISIS_ESTADISTICO_{nombre_file_limpio}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+        st.download_button("📊 Descargar Informe en Excel", excel_anexo_bytes, f"ANALISIS_ESTADISTICO_{nombre_file_limpio}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
         st.download_button("📄 Descargar Reporte Ejecutivo (PDF)", construir_pdf_anexo(), f"REPORTE_ESTADISTICO_{nombre_file_limpio}.pdf", "application/pdf", use_container_width=True)

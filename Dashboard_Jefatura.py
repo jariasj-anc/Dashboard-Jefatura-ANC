@@ -20,8 +20,8 @@ except ImportError:
 MODO_DATOS = "EXCEL"  # Opciones: "EXCEL" (piloto) | "SYBASE" (tiempo real ODBC)
 
 # Fechas de corte institucionales (modo Excel activo):
-FECHA_CORTE_CARGA = pd.Timestamp("2026-11-13")
-FECHA_CORTE_PRESC = pd.Timestamp("2026-11-14")
+FECHA_CORTE_CARGA = pd.Timestamp("2026-12-15")
+FECHA_CORTE_PRESC = pd.Timestamp("2026-12-15")
 
 # --- OPCIÓN DINÁMICA EN TIEMPO REAL (COMENTADA HASTA DESPLIEGUE UTI) ---
 # def obtener_fechas_corte():
@@ -1130,6 +1130,91 @@ def generar_cuadro_produccion_mes_actual(df_mes_act, col_grupo, label_col, nombr
         "% Part.": 100.0 if tot_gen > 0 else 0.0
     }
     return pd.concat([res, pd.DataFrame([fila_tot])], ignore_index=True)
+def generar_cuadro_produccion_por_mes_total(df_in, col_grupo, label_col, nombre_total, meses_es):
+    if df_in.empty:
+        return pd.DataFrame(), []
+    df_v = df_in.dropna(subset=["Mes_Num"]).copy()
+    df_v["Mes_Num"] = df_v["Mes_Num"].astype(int)
+    meses_ord = sorted(df_v["Mes_Num"].unique().tolist())
+    cols_mes = [meses_es[m] for m in meses_ord if m in meses_es]
+
+    ct = (
+        pd.crosstab(df_v[col_grupo], df_v["Mes_Num"])
+        .reindex(columns=meses_ord, fill_value=0)
+    )
+    ct.columns = cols_mes
+    ct["Total"] = ct.sum(axis=1)
+    ct = ct.sort_values("Total", ascending=False)
+
+    tot_gen = int(ct["Total"].sum())
+    ct["% Part."] = (ct["Total"] / tot_gen * 100).round(2) if tot_gen > 0 else 0.0
+    res = ct.reset_index().rename(columns={ct.index.name or "index": label_col})
+
+    fila_tot = {label_col: nombre_total}
+    for c in cols_mes:
+        fila_tot[c] = int(res[c].sum())
+    fila_tot["Total"] = tot_gen
+    fila_tot["% Part."] = 100.0 if tot_gen > 0 else 0.0
+    return pd.concat([res, pd.DataFrame([fila_tot])], ignore_index=True), cols_mes
+def generar_cuadro_jerarquico_asistentes_por_mes(df_in, meses_es, titulo_total="TOTAL GENERAL"):
+    if df_in.empty:
+        return pd.DataFrame(), []
+    df_v = df_in.dropna(subset=["Mes_Num"]).copy()
+    df_v["Mes_Num"] = df_v["Mes_Num"].astype(int)
+    meses_ord = sorted(df_v["Mes_Num"].unique().tolist())
+    cols_mes = [meses_es[m] for m in meses_ord if m in meses_es]
+
+    total_global = len(df_v)
+    orden_mags = df_v.groupby("Magistrado_Prod").size().sort_values(ascending=False).index.tolist()
+
+    filas = []
+    tot_por_mes = {m: 0 for m in meses_ord}
+
+    for idx_m, mag in enumerate(orden_mags, start=1):
+        sub_m = df_v[df_v["Magistrado_Prod"] == mag]
+        tot_m = len(sub_m)
+        pct_glob_m = (tot_m / total_global * 100.0) if total_global > 0 else 0.0
+
+        fila_m = {"Magistrado / Despacho → Asistente Judicial": f"🏛️ {idx_m}. {mag}"}
+        for m in meses_ord:
+            cnt_m = int((sub_m["Mes_Num"] == m).sum())
+            tot_por_mes[m] += cnt_m
+            fila_m[meses_es[m]] = cnt_m
+        fila_m["Total"] = tot_m
+        fila_m["% Despacho"] = "100.00%"
+        fila_m["% Total"] = f"{pct_glob_m:.2f}%"
+        filas.append(fila_m)
+
+        g_asist = (
+            sub_m.groupby(["Asistente_Prod", "Mes_Num"])
+            .size()
+            .unstack(fill_value=0)
+            .reindex(columns=meses_ord, fill_value=0)
+        )
+        g_asist["Total"] = g_asist.sum(axis=1)
+        g_asist = g_asist.sort_values("Total", ascending=False)
+
+        for asist, r_a in g_asist.iterrows():
+            tot_a = int(r_a["Total"])
+            pct_desp_a = (tot_a / tot_m * 100.0) if tot_m > 0 else 0.0
+            pct_glob_a = (tot_a / total_global * 100.0) if total_global > 0 else 0.0
+            fila_a = {"Magistrado / Despacho → Asistente Judicial": f"    ↳ {asist}"}
+            for m in meses_ord:
+                fila_a[meses_es[m]] = int(r_a[m])
+            fila_a["Total"] = tot_a
+            fila_a["% Despacho"] = f"{pct_desp_a:.2f}%"
+            fila_a["% Total"] = f"{pct_glob_a:.2f}%"
+            filas.append(fila_a)
+
+    fila_tot = {"Magistrado / Despacho → Asistente Judicial": titulo_total}
+    for m in meses_ord:
+        fila_tot[meses_es[m]] = tot_por_mes[m]
+    fila_tot["Total"] = total_global
+    fila_tot["% Despacho"] = "—"
+    fila_tot["% Total"] = "100.00%"
+    filas.append(fila_tot)
+
+    return pd.DataFrame(filas), cols_mes
 def generar_cuadro_jerarquico_asistentes(df_mes_act, titulo_total="TOTAL GENERAL"):
     if df_mes_act.empty:
         return pd.DataFrame()
@@ -3692,12 +3777,37 @@ else:
                 idx_mes_def = len(opciones_mes) - 1 if len(opciones_mes) > 1 else 0
                 mes_sel_lbl = f_c2.selectbox("🗓️ Mes:", opciones_mes, index=idx_mes_def, key="pr_mes")
 
-                col_u_pr = "Unidad_Prod_Todos" if es_nacional else "Unidad_Prod"
-                unidades_disp = ["Todas"] + sorted(df_anio[col_u_pr].dropna().unique().tolist())
-                unidad_sel = f_c3.selectbox("🏛️ Despacho o Unidad:", unidades_disp, key="pr_unidad")
+                mapa_cols_enc = {c.strip().upper(): c for c in df_anio.columns}
+                col_enc_pr = next(
+                    (
+                        mapa_cols_enc[k]
+                        for k in ["ENCARGADO_PROD", "ENCARGADO", "USUARIO_ENCARGADO", "RESPONSABLE"]
+                        if k in mapa_cols_enc
+                    ),
+                    None,
+                )
 
+                if col_enc_pr:
+                    encs_disp = ["Todos"] + sorted(
+                        df_anio[col_enc_pr]
+                        .dropna()
+                        .astype(str)
+                        .str.strip()
+                        .replace("", pd.NA)
+                        .dropna()
+                        .unique()
+                        .tolist()
+                    )
+                else:
+                    encs_disp = ["Todos"]
+
+                enc_sel = f_c3.selectbox("👤 Encargado:", encs_disp, key="pr_enc")
+                df_temp_u = (
+                    df_anio
+                    if (not col_enc_pr or enc_sel == "Todos")
+                    else df_anio[df_anio[col_enc_pr].astype(str).str.strip() == enc_sel]
+                )
                 f_c4, f_c5, f_c6 = st.columns(3)
-                df_temp_u = df_anio if unidad_sel == "Todas" else df_anio[df_anio[col_u_pr] == unidad_sel]
                 mags_disp = ["Todos"] + sorted(df_temp_u["Magistrado_Prod"].dropna().unique().tolist())
                 mag_sel = f_c4.selectbox("⚖️ Magistrado:", mags_disp, key="pr_mag")
 
@@ -3711,8 +3821,9 @@ else:
 
             # 3. Aplicar filtros transversales
             df_pr_evol = df_anio.copy()
-            if unidad_sel != "Todas":
-                df_pr_evol = df_pr_evol[df_pr_evol[col_u_pr] == unidad_sel]
+            if col_enc_pr and enc_sel != "Todos" and col_enc_pr in df_pr_evol.columns:
+                df_pr_evol = df_pr_evol[df_pr_evol[col_enc_pr].astype(str).str.strip() == enc_sel]
+                df_pr_evol = df_pr_evol[df_pr_evol[col_enc_pr].astype(str).str.strip() == enc_sel]
             if mag_sel != "Todos":
                 df_pr_evol = df_pr_evol[df_pr_evol["Magistrado_Prod"] == mag_sel]
             if asist_sel != "Todos":
@@ -3868,62 +3979,67 @@ else:
                     st.plotly_chart(fig_3_2, use_container_width=True)
 
             st.markdown("---")
+# [REMOVIDO TEMPORALMENTE] Bloque 3.3 deshabilitado de dashboard y PDF
+            # # ======================================================================
+            # # BLOQUE 3.3: PRODUCCIÓN POR DESPACHO O UNIDAD
+            # # ======================================================================
+            # st.subheader(f"3.3. Producción por Despacho o Unidad — {periodo_lbl} ({sub_titulo_sec})")
+            # t_3_3 = generar_cuadro_produccion_mes_actual(
+            #     df_pr_detalle,
+            #     col_u_pr,
+            #     "Unidad Orgánica / Funcional",
+            #     f"TOTAL {periodo_lbl.upper()} ({'TODOS' if es_nacional else dist_sel})"
+            # )
+            # if not t_3_3.empty:
+            #     mostrar_tabla_centrada(t_3_3)
+            #     df_g_33 = t_3_3[~t_3_3["Unidad Orgánica / Funcional"].str.upper().str.startswith("TOTAL")].head(12).iloc[::-1].copy()
+            #     if not df_g_33.empty:
+            #         max_33 = max(1, int(df_g_33["Total"].max()))
+            #         fig_3_3 = go.Figure()
+            #         fig_3_3.add_trace(go.Bar(
+            #             y=df_g_33["Unidad Orgánica / Funcional"], x=df_g_33["Resoluciones"], name="Resoluciones", orientation="h",
+            #             marker=dict(color="#0284c7", line=dict(color="#38bdf8", width=1)),
+            #             text=[f"<b>{int(v):,}</b>" if v >= max_33 * 0.06 else "" for v in df_g_33["Resoluciones"]],
+            #             textposition="inside", insidetextanchor="middle", textfont=dict(color="#ffffff", size=11)
+            #         ))
+            #         fig_3_3.add_trace(go.Bar(
+            #             y=df_g_33["Unidad Orgánica / Funcional"], x=df_g_33["Informes"], name="Informes", orientation="h",
+            #             marker=dict(color="#f59e0b", line=dict(color="#fbbf24", width=1)),
+            #             text=[f"<b>{int(v):,}</b>" if v >= max_33 * 0.06 else "" for v in df_g_33["Informes"]],
+            #             textposition="inside", insidetextanchor="middle", textfont=dict(color="#111827", size=11)
+            #         ))
+            #         anot_33 = [
+            #             dict(x=int(r["Total"]) + (max_33 * 0.018), y=r["Unidad Orgánica / Funcional"],
+            #                 text=f"<b>{int(r['Total']):,}</b> ({r['% Part.']:.1f}%)", xanchor="left", yanchor="middle", showarrow=False,
+            #                 font=dict(size=11.5, color="#f8fafc"))
+            #             for _, r in df_g_33.iterrows()
+            #         ]
+            #         fig_3_3.update_layout(
+            #             title=dict(text=f"Gráfico 3.3 — Desglose de Resoluciones e Informes por Despacho o Unidad ({periodo_lbl})", font=dict(size=13.5, color="#f8fafc"), x=0.01, y=0.95),
+            #             barmode="stack", bargap=0.30, template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
+            #             xaxis=dict(title="Cantidad de Pronunciamientos Emitidos", range=[0, max_33 * 1.22], gridcolor="rgba(148, 163, 184, 0.14)"),
+            #             yaxis=dict(title="", tickfont=dict(size=11, color="#f8fafc")),
+            #             legend=dict(orientation="h", y=1.08, x=1.0, xanchor="right", font=dict(size=11.5, color="#f8fafc")),
+            #             annotations=anot_33, height=max(320, len(df_g_33) * 42 + 95), margin=dict(l=15, r=35, t=60, b=40)
+            #         )
+            #         st.plotly_chart(fig_3_3, use_container_width=True)
+
+            # st.markdown("---")
 
             # ======================================================================
-            # BLOQUE 3.3: PRODUCCIÓN POR DESPACHO O UNIDAD
+            # BLOQUE 3.3: PRODUCCIÓN POR DISTRITO (SI 'TODOS') O POR MAGISTRADO
             # ======================================================================
-            st.subheader(f"3.3. Producción por Despacho o Unidad — {periodo_lbl} ({sub_titulo_sec})")
-            t_3_3 = generar_cuadro_produccion_mes_actual(
-                df_pr_detalle,
-                col_u_pr,
-                "Unidad Orgánica / Funcional",
-                f"TOTAL {periodo_lbl.upper()} ({'TODOS' if es_nacional else dist_sel})"
-            )
-            if not t_3_3.empty:
-                mostrar_tabla_centrada(t_3_3)
-                df_g_33 = t_3_3[~t_3_3["Unidad Orgánica / Funcional"].str.upper().str.startswith("TOTAL")].head(12).iloc[::-1].copy()
-                if not df_g_33.empty:
-                    max_33 = max(1, int(df_g_33["Total"].max()))
-                    fig_3_3 = go.Figure()
-                    fig_3_3.add_trace(go.Bar(
-                        y=df_g_33["Unidad Orgánica / Funcional"], x=df_g_33["Resoluciones"], name="Resoluciones", orientation="h",
-                        marker=dict(color="#0284c7", line=dict(color="#38bdf8", width=1)),
-                        text=[f"<b>{int(v):,}</b>" if v >= max_33 * 0.06 else "" for v in df_g_33["Resoluciones"]],
-                        textposition="inside", insidetextanchor="middle", textfont=dict(color="#ffffff", size=11)
-                    ))
-                    fig_3_3.add_trace(go.Bar(
-                        y=df_g_33["Unidad Orgánica / Funcional"], x=df_g_33["Informes"], name="Informes", orientation="h",
-                        marker=dict(color="#f59e0b", line=dict(color="#fbbf24", width=1)),
-                        text=[f"<b>{int(v):,}</b>" if v >= max_33 * 0.06 else "" for v in df_g_33["Informes"]],
-                        textposition="inside", insidetextanchor="middle", textfont=dict(color="#111827", size=11)
-                    ))
-                    anot_33 = [
-                        dict(x=int(r["Total"]) + (max_33 * 0.018), y=r["Unidad Orgánica / Funcional"],
-                            text=f"<b>{int(r['Total']):,}</b> ({r['% Part.']:.1f}%)", xanchor="left", yanchor="middle", showarrow=False,
-                            font=dict(size=11.5, color="#f8fafc"))
-                        for _, r in df_g_33.iterrows()
-                    ]
-                    fig_3_3.update_layout(
-                        title=dict(text=f"Gráfico 3.3 — Desglose de Resoluciones e Informes por Despacho o Unidad ({periodo_lbl})", font=dict(size=13.5, color="#f8fafc"), x=0.01, y=0.95),
-                        barmode="stack", bargap=0.30, template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
-                        xaxis=dict(title="Cantidad de Pronunciamientos Emitidos", range=[0, max_33 * 1.22], gridcolor="rgba(148, 163, 184, 0.14)"),
-                        yaxis=dict(title="", tickfont=dict(size=11, color="#f8fafc")),
-                        legend=dict(orientation="h", y=1.08, x=1.0, xanchor="right", font=dict(size=11.5, color="#f8fafc")),
-                        annotations=anot_33, height=max(320, len(df_g_33) * 42 + 95), margin=dict(l=15, r=35, t=60, b=40)
-                    )
-                    st.plotly_chart(fig_3_3, use_container_width=True)
-
-            st.markdown("---")
-
-            # ======================================================================
-            # BLOQUE 3.4: PRODUCCIÓN POR DISTRITO (SI 'TODOS') O POR MAGISTRADO
-            # ======================================================================
+            es_acumulado_mes = (mes_sel_lbl == "Todos (Acumulado Anual)")
             modo_34_distrito = es_nacional
-            etiqueta_34_sec = "por Distrito — Mes Actual" if modo_34_distrito else "por Magistrado"
-            st.subheader(f"3.4. Producción {etiqueta_34_sec} — {periodo_lbl} ({sub_titulo_sec})")
+            etiqueta_34_sec = (
+                "por Distrito – Acumulado Mensual"
+                if (modo_34_distrito and es_acumulado_mes)
+                else ("por Distrito – Mes Actual" if modo_34_distrito else "por Magistrado")
+            )
+            st.subheader(f"3.3. Producción {etiqueta_34_sec} – {periodo_lbl} ({sub_titulo_sec})")
 
             if modo_34_distrito:
-                df_base_34 = df_pr_mes_act.copy()
+                df_base_34 = (df_pr_detalle if es_acumulado_mes else df_pr_mes_act).copy()
                 if "Distrito_Norm" in df_base_34.columns:
                     df_base_34["Distrito_34"] = np.where(
                         df_base_34["Distrito_Norm"] == "A.N.C. SEDE CENTRAL",
@@ -3933,21 +4049,41 @@ else:
                 else:
                     df_base_34["Distrito_34"] = "NO ESPECIFICADO"
 
-                t_3_4 = generar_cuadro_produccion_mes_actual(
-                    df_base_34,
-                    "Distrito_34",
-                    "Distrito",
-                    f"TOTAL {periodo_lbl.upper()} (TODOS)"
-                )
+                if es_acumulado_mes:
+                    t_3_4, cols_mes_34 = generar_cuadro_produccion_por_mes_total(
+                        df_base_34,
+                        col_grupo="Distrito_34",
+                        label_col="Distrito",
+                        nombre_total=f"TOTAL {periodo_lbl.upper()} (TODOS)",
+                        meses_es=MESES_ES,
+                    )
+                else:
+                    t_3_4 = generar_cuadro_produccion_mes_actual(
+                        df_base_34,
+                        "Distrito_34",
+                        "Distrito",
+                        f"TOTAL {periodo_lbl.upper()} (TODOS)"
+                    )
                 col_dim_34 = "Distrito"
             else:
-                t_3_4 = generar_cuadro_produccion_mes_actual(
-                    df_pr_detalle,
-                    "Magistrado_Prod",
-                    "Magistrado",
-                    f"TOTAL {periodo_lbl.upper()} ({dist_sel})"
-                )
+                if es_acumulado_mes:
+                    t_3_4, cols_mes_34 = generar_cuadro_produccion_por_mes_total(
+                        df_pr_detalle,
+                        col_grupo="Magistrado_Prod",
+                        label_col="Magistrado",
+                        nombre_total=f"TOTAL {periodo_lbl.upper()} ({dist_sel})",
+                        meses_es=MESES_ES,
+                    )
+                else:
+                    t_3_4 = generar_cuadro_produccion_mes_actual(
+                        df_pr_detalle,
+                        "Magistrado_Prod",
+                        "Magistrado",
+                        f"TOTAL {periodo_lbl.upper()} ({dist_sel})"
+                    )
                 col_dim_34 = "Magistrado"
+
+            modo_34_mensual = es_acumulado_mes and ("Resoluciones" not in t_3_4.columns)
 
             if not t_3_4.empty:
                 mask_no_tot = ~t_3_4[col_dim_34].str.upper().str.startswith("TOTAL")
@@ -3963,9 +4099,9 @@ else:
                     etq_entidad_34 = "Distrito" if modo_34_distrito else "Magistrado"
                     icono_entidad_34 = "📍" if modo_34_distrito else "⚖️"
                     titulo_g34 = (
-                        f"Gráfico 3.4 — Ranking de Producción por Distrito ({periodo_lbl})"
+                        f"Gráfico 3.3 – Ranking de Producción por Distrito ({periodo_lbl})"
                         if modo_34_distrito
-                        else f"Gráfico 3.4 — Ranking de Producción por Magistrado ({periodo_lbl})"
+                        else f"Gráfico 3.3 – Ranking de Producción por Magistrado ({periodo_lbl})"
                     )
 
                     fig_3_4 = go.Figure()
@@ -3974,13 +4110,29 @@ else:
                             x=[0, int(r_m["Total"])], y=[r_m[col_dim_34], r_m[col_dim_34]],
                             mode="lines", line=dict(color="#4f46e5", width=3), showlegend=False, hoverinfo="skip"
                         ))
-                    custom_34 = np.stack([df_g_34["Resoluciones"], df_g_34["Informes"], df_g_34["% Part."]], axis=-1)
+
+                    if modo_34_mensual:
+                        custom_34 = df_g_34[["% Part."]].to_numpy()
+                        hover_34 = (
+                            f"<b>{icono_entidad_34} {etq_entidad_34}:</b> %{{y}}<br>"
+                            f"<b>Total:</b> %{{x:,}} (%{{customdata[0]:.1f}}%)<extra></extra>"
+                        )
+                        titulo_x_34 = "Total de Pronunciamientos (Acumulado Mensual)"
+                    else:
+                        custom_34 = np.stack([df_g_34["Resoluciones"], df_g_34["Informes"], df_g_34["% Part."]], axis=-1)
+                        hover_34 = (
+                            f"<b>{icono_entidad_34} {etq_entidad_34}:</b> %{{y}}<br>"
+                            f"<b>Total:</b> %{{x:,}} (%{{customdata[2]:.1f}}%)<br>"
+                            f"Resoluciones: %{{customdata[0]:,}} | Informes: %{{customdata[1]:,}}<extra></extra>"
+                        )
+                        titulo_x_34 = "Total de Pronunciamientos (Resoluciones + Informes)"
+
                     fig_3_4.add_trace(go.Scatter(
                         x=df_g_34["Total"], y=df_g_34[col_dim_34], mode="markers+text",
                         marker=dict(size=13, color="#818cf8", line=dict(color="#ffffff", width=1.8)),
-                        text=[f"  <b>{int(r['Total']):,}</b> ({r['% Part.']:.1f}%)" for _, r in df_g_34.iterrows()],
+                        text=[f" <b>{int(r['Total']):,}</b> ({r['% Part.']:.1f}%)" for _, r in df_g_34.iterrows()],
                         textposition="middle right", textfont=dict(size=11, color="#f8fafc"), customdata=custom_34,
-                        hovertemplate=f"<b>{icono_entidad_34} {etq_entidad_34}:</b> %{{y}}<br><b>📊 Total:</b> %{{x:,}} (%{{customdata[2]:.2f}}%)<br><b>📘 Resoluciones:</b> %{{customdata[0]:,}} | <b>📙 Informes:</b> %{{customdata[1]:,}}<extra></extra>"
+                        hovertemplate=hover_34
                     ))
                     fig_3_4.add_vline(
                         x=med_34, line_dash="dash", line_color="#f59e0b", line_width=1.8,
@@ -3990,7 +4142,7 @@ else:
                     fig_3_4.update_layout(
                         title=dict(text=titulo_g34, font=dict(size=13.5, color="#f8fafc"), x=0.01),
                         template="plotly_dark", paper_bgcolor="#111827", plot_bgcolor="#0f172a",
-                        xaxis=dict(title="Total de Pronunciamientos (Resoluciones + Informes)", range=[0, max_34 * 1.24], gridcolor="rgba(148, 163, 184, 0.14)"),
+                        xaxis=dict(title=titulo_x_34, range=[0, max_34 * 1.24]),
                         yaxis=dict(title="", tickfont=dict(size=11, color="#f8fafc")), showlegend=False,
                         height=max(320, len(df_g_34) * 32 + 90), margin=dict(l=15, r=30, t=48, b=40)
                     )
@@ -4001,15 +4153,23 @@ else:
                 st.markdown("---")
 
                 # ======================================================================
-                # BLOQUE 3.5: ESTRUCTURA OPERATIVA MAGISTRADO -> ASISTENTES JUDICIALES
+                # BLOQUE 3.4: ESTRUCTURA OPERATIVA MAGISTRADO -> ASISTENTES JUDICIALES
                 # ======================================================================
-                st.subheader(f"3.5. Estructura Operativa: Magistrado / Despacho y sus Asistentes — {periodo_lbl}")
+                st.subheader(f"3.4. Producción por Magistrado / Despacho y Asistentes Judiciales— {periodo_lbl}")
                 st.caption("Nota metodológica: Desglose jerárquico por Magistrado y usuario registrado en la descarga del proyecto (USUARIO DESCARGO PROYECTO).")
 
-                t_3_5 = generar_cuadro_jerarquico_asistentes(
-                    df_pr_detalle,
-                    f"TOTAL {periodo_lbl.upper()} ({dist_sel})"
-                )
+                if es_acumulado_mes:
+                    t_3_5, cols_mes_35 = generar_cuadro_jerarquico_asistentes_por_mes(
+                        df_pr_detalle,
+                        MESES_ES,
+                        titulo_total=f"TOTAL {periodo_lbl.upper()} ({dist_sel})",
+                    )
+                else:
+                    t_3_5 = generar_cuadro_jerarquico_asistentes(
+                        df_pr_detalle,
+                        f"TOTAL {periodo_lbl.upper()} ({dist_sel})"
+                    )
+                    cols_mes_35 = []
                 if not t_3_5.empty:
                     def resaltar_jerarquia(row):
                         txt = str(row["Magistrado / Despacho → Asistente Judicial"])
@@ -4017,7 +4177,10 @@ else:
                             return ["background-color: #1e293b; font-weight: bold; color: #f8fafc;"] * len(row)
                         return ["background-color: #0f172a; color: #cbd5e1;"] * len(row)
 
-                    cols_centrar_35 = ["Resoluciones", "Informes", "Total", "% Despacho", "% Total"]
+                    if es_acumulado_mes:
+                        cols_centrar_35 = [c for c in (cols_mes_35 + ["Total", "% Despacho", "% Total"]) if c in t_3_5.columns]
+                    else:
+                        cols_centrar_35 = [c for c in ["Resoluciones", "Informes", "Total", "% Despacho", "% Total"] if c in t_3_5.columns]
                     styler_35 = (
                         t_3_5.style
                         .hide(axis="index")
@@ -4053,7 +4216,7 @@ else:
                         fig_3_5 = px.bar(
                             df_g_35, x="Cantidad", y="Magistrado_Prod", color="Asistente_Prod", orientation="h",
                             category_orders={"Magistrado_Prod": top_mags_35}, text="Cantidad",
-                            title=f"Gráfico 3.5 — Distribución de Producción por Asistente ({periodo_lbl})"
+                            title=f"Gráfico 3.4 — Distribución de Producción por Asistente ({periodo_lbl})"
                         )
                         fig_3_5.update_traces(
                             textposition="inside", insidetextanchor="middle", textfont=dict(size=10.5, color="#ffffff"),
@@ -5056,71 +5219,48 @@ else:
                 if i_v > max_yr1 * 0.08:
                     axr1.text(i, r_v + i_v / 2, f"{i_v:,}", ha="center", va="center", fontsize=7.0, fontweight="bold", color="white")
 
-            axr1.set_xticks(x_m)
-            axr1.set_xticklabels(x_mes_lbl, fontsize=8.5, fontweight="bold", color="#1E293B")
-            axr1.set_title(f"Gráfico 3.1 — Evolución Mensual de Producción ({anio_max_pr})", fontsize=9.5, fontweight="bold", color="#7F1D1D", pad=10)
-            axr1.grid(axis="y", linestyle="--", alpha=0.35)
-            axr1.spines["top"].set_visible(False)
-            axr1.spines["right"].set_visible(False)
-            axr1.legend(loc="upper right", fontsize=7.3, frameon=True, facecolor="#F8FAFC", edgecolor="#CBD5E1")
+            # axr1.set_xticks(x_m)
+            # axr1.set_xticklabels(x_mes_lbl, fontsize=8.5, fontweight="bold", color="#1E293B")
+            # axr1.set_title(f"Gráfico 3.1 — Evolución Mensual de Producción ({anio_max_pr})", fontsize=9.5, fontweight="bold", color="#7F1D1D", pad=10)
+            # axr1.grid(axis="y", linestyle="--", alpha=0.35)
+            # axr1.spines["top"].set_visible(False)
+            # axr1.spines["right"].set_visible(False)
+            # axr1.legend(loc="upper right", fontsize=7.3, frameon=True, facecolor="#F8FAFC", edgecolor="#CBD5E1")
 
-            df_u_plot = t_3_3[~t_3_3["Unidad Orgánica / Funcional"].str.upper().str.startswith("TOTAL")].head(7).iloc[::-1]
-            yu = np.arange(len(df_u_plot))
-            axr2.barh(yu, df_u_plot["Resoluciones"], height=0.58, label="Resoluciones", color="#1E3A8A", edgecolor="#0F172A", linewidth=0.4)
-            axr2.barh(yu, df_u_plot["Informes"], height=0.58, left=df_u_plot["Resoluciones"], label="Informes", color="#D97706", edgecolor="#0F172A", linewidth=0.4)
+            # df_u_plot = t_3_3[~t_3_3["Unidad Orgánica / Funcional"].str.upper().str.startswith("TOTAL")].head(7).iloc[::-1]
+            # yu = np.arange(len(df_u_plot))
+            # axr2.barh(yu, df_u_plot["Resoluciones"], height=0.58, label="Resoluciones", color="#1E3A8A", edgecolor="#0F172A", linewidth=0.4)
+            # axr2.barh(yu, df_u_plot["Informes"], height=0.58, left=df_u_plot["Resoluciones"], label="Informes", color="#D97706", edgecolor="#0F172A", linewidth=0.4)
 
-            max_xr2 = max(1, int(df_u_plot["Total"].max()))
-            axr2.set_xlim(0, max_xr2 * 1.28)
-            for idx_y, (_, r_u) in zip(yu, df_u_plot.iterrows()):
-                axr2.text(
-                    int(r_u["Total"]) + max_xr2 * 0.02,
-                    idx_y,
-                    f"{int(r_u['Total']):,} ({r_u['% Part.']:.1f}%)",
-                    va="center",
-                    ha="left",
-                    fontsize=7.6,
-                    fontweight="bold",
-                    color="#0F172A"
-                )
+            # max_xr2 = max(1, int(df_u_plot["Total"].max()))
+            # axr2.set_xlim(0, max_xr2 * 1.28)
+            # for idx_y, (_, r_u) in zip(yu, df_u_plot.iterrows()):
+            #     axr2.text(
+            #         int(r_u["Total"]) + max_xr2 * 0.02,
+            #         idx_y,
+            #         f"{int(r_u['Total']):,} ({r_u['% Part.']:.1f}%)",
+            #         va="center",
+            #         ha="left",
+            #         fontsize=7.6,
+            #         fontweight="bold",
+            #         color="#0F172A"
+            #     )
 
-            etiq_u_envueltas = [textwrap.fill(str(u), width=30) for u in df_u_plot["Unidad Orgánica / Funcional"]]
-            axr2.set_yticks(yu)
-            axr2.set_yticklabels(etiq_u_envueltas, fontsize=6.9, fontweight="bold", color="#1E293B")
-            axr2.set_title(f"Gráfico 3.2 — Producción por Unidad ({mes_act_lbl})", fontsize=9.5, fontweight="bold", color="#7F1D1D", pad=10)
-            axr2.grid(axis="x", linestyle="--", alpha=0.35)
-            axr2.spines["top"].set_visible(False)
-            axr2.spines["right"].set_visible(False)
-            axr2.legend(loc="lower right", fontsize=7.3, frameon=True, facecolor="#F8FAFC", edgecolor="#CBD5E1")
+            # etiq_u_envueltas = [textwrap.fill(str(u), width=30) for u in df_u_plot["Unidad Orgánica / Funcional"]]
+            # axr2.set_yticks(yu)
+            # axr2.set_yticklabels(etiq_u_envueltas, fontsize=6.9, fontweight="bold", color="#1E293B")
+            # axr2.set_title(f"Gráfico 3.2 — Producción por Unidad ({mes_act_lbl})", fontsize=9.5, fontweight="bold", color="#7F1D1D", pad=10)
+            # axr2.grid(axis="x", linestyle="--", alpha=0.35)
+            # axr2.spines["top"].set_visible(False)
+            # axr2.spines["right"].set_visible(False)
+            # axr2.legend(loc="lower right", fontsize=7.3, frameon=True, facecolor="#F8FAFC", edgecolor="#CBD5E1")
 
-            fig3.subplots_adjust(left=0.05, right=0.98, top=0.86, bottom=0.13, wspace=0.58)
-            incrustar_figura(fig3, ancho_mm=277, alto_mm=68)
+            # fig3.subplots_adjust(left=0.05, right=0.98, top=0.86, bottom=0.13, wspace=0.58)
+            # incrustar_figura(fig3, ancho_mm=277, alto_mm=68)
 
-        if not t_3_3.empty:
-            dibujar_tabla_ejecutiva(f"3.3. Producción por Unidad Orgánica / Funcional - {mes_act_lbl}", t_3_3, max_filas=60)
-        if not t_3_4.empty:
-                t_3_4_pdf = t_3_4.copy()
-                col_34_pdf = (
-                    "Magistrado"
-                    if "Magistrado" in t_3_4_pdf.columns
-                    else ("Distrito" if "Distrito" in t_3_4_pdf.columns else t_3_4_pdf.columns[0])
-                )
-                if "N°" not in t_3_4_pdf.columns:
-                    nums_mag = []
-                    contador_mag = 1
-                    for _, r_m in t_3_4_pdf.iterrows():
-                        if str(r_m.get(col_34_pdf, "")).strip().upper().startswith("TOTAL"):
-                            nums_mag.append("")
-                        else:
-                            nums_mag.append(str(contador_mag))
-                            contador_mag += 1
-                    t_3_4_pdf.insert(0, "N°", nums_mag)
-
-                tit_34_pdf = (
-                    f"3.4. Ranking de Producción por Distrito - {mes_act_lbl}"
-                    if col_34_pdf == "Distrito"
-                    else f"3.4. Ranking de Producción por Magistrado - {mes_act_lbl}"
-                )
-                dibujar_tabla_ejecutiva(tit_34_pdf, t_3_4_pdf, max_filas=60)
+        # if not t_3_3.empty:
+        #     dibujar_tabla_ejecutiva(f"3.3. Producción por Unidad Orgánica / Funcional - {mes_act_lbl}", t_3_3, max_filas=60)
+        
 
                 
         if not t_3_4.empty:
@@ -5142,9 +5282,9 @@ else:
                     t_3_4_pdf.insert(0, "N°", nums_mag)
 
                 tit_34_pdf = (
-                    f"3.4. Ranking de Producción por Distrito - {mes_act_lbl}"
+                    f"3.3. Ranking de Producción por Distrito - {mes_act_lbl}"
                     if col_34_pdf == "Distrito"
-                    else f"3.4. Ranking de Producción por Magistrado - {mes_act_lbl}"
+                    else f"3.3. Ranking de Producción por Magistrado - {mes_act_lbl}"
                 )
                 dibujar_tabla_ejecutiva(tit_34_pdf, t_3_4_pdf, max_filas=60)
 
@@ -5154,9 +5294,37 @@ else:
                     fig4.patch.set_facecolor("white")
 
                 ym = np.arange(len(df_mag_plot))
-                axm.barh(ym, df_mag_plot["Resoluciones"], height=0.62, label="Resoluciones", color="#1E3A8A", edgecolor="#0F172A", linewidth=0.4)
-                axm.barh(ym, df_mag_plot["Informes"], height=0.62, left=df_mag_plot["Resoluciones"], label="Informes", color="#F59E0B", edgecolor="#0F172A", linewidth=0.4)
-
+                
+                if {"Resoluciones", "Informes"}.issubset(df_mag_plot.columns):
+                    axm.barh(
+                        ym,
+                        df_mag_plot["Resoluciones"],
+                        height=0.62,
+                        label="Resoluciones",
+                        color="#1E3A8A",
+                        edgecolor="#0F172A",
+                        linewidth=0.4,
+                    )
+                    axm.barh(
+                        ym,
+                        df_mag_plot["Informes"],
+                        height=0.62,
+                        left=df_mag_plot["Resoluciones"],
+                        label="Informes",
+                        color="#0EA5E9",
+                        edgecolor="#0F172A",
+                        linewidth=0.4,
+                    )
+                else:
+                    axm.barh(
+                        ym,
+                        df_mag_plot["Total"],
+                        height=0.62,
+                        label="Total",
+                        color="#1E3A8A",
+                        edgecolor="#0F172A",
+                        linewidth=0.4,
+                    )
                 max_xm = max(1, int(df_mag_plot["Total"].max()))
                 axm.set_xlim(0, max_xm * 1.18)
 

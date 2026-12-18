@@ -4202,7 +4202,34 @@ else:
                     tabla_html_35 = styler_35.to_html(table_attributes='style="width: 100%; border-collapse: collapse;"')
                     html_35 = f'<div style="width: 100%; max-height: 620px; overflow-y: auto; border: 1px solid #334155; border-radius: 8px;">{tabla_html_35}</div>'
                     st.markdown(html_35, unsafe_allow_html=True)
+                    buf_3_5 = io.BytesIO()
+                    with pd.ExcelWriter(buf_3_5, engine="openpyxl") as writer:
+                        t_3_5.to_excel(writer, index=False, sheet_name="Produccion_3_4")
+                    buf_3_5.seek(0)
 
+                    st.markdown(
+                        """
+                        <style>
+                        div[data-testid="stDownloadButton"] button {
+                            margin-top: 20px !important;
+                        }
+                        </style>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                    _, col_dl_35 = st.columns([4, 1])
+                    with col_dl_35:
+                        st.download_button(
+                            label="📥 Descargar en Excel",
+                            data=buf_3_5.getvalue(),
+                            file_name=f"Produccion_3_4_{periodo_lbl.replace(' ', '_')}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            key="dl_excel_3_5_jerarquico",
+                            use_container_width=True,
+                        )
+
+                    st.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
                     df_g_35 = df_pr_detalle.groupby(["Magistrado_Prod", "Asistente_Prod"]).size().reset_index(name="Cantidad")
                     top_mags_35 = df_pr_detalle.groupby("Magistrado_Prod").size().sort_values(ascending=False).index.tolist()
                     df_g_35 = df_g_35[df_g_35["Magistrado_Prod"].isin(top_mags_35)].copy()
